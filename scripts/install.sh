@@ -1,125 +1,145 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+# Restaura el escritorio: configuración, scripts, menús, servicios de usuario y keyd.
+set -euo pipefail
 
-ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
-BACKUP="$HOME/.config/cfg_backups/uconsole-dotfiles-$(date +%Y%m%d-%H%M%S)"
-
-need_cmd() {
-    command -v "$1" >/dev/null 2>&1 || {
-        printf 'Missing command: %s\n' "$1" >&2
-        exit 1
-    }
+usage() {
+    cat <<'USAGE'
+Uso: scripts/install.sh [opciones]
+  --hardware    Instala las reglas udev de este uConsole (Bluetooth MediaTek
+                desactivado, UB500 sin ahorro USB, NVMe SN740 en PS2, carga 2,1 A).
+                La regla de carga depende de las baterías: revísala en otro equipo.
+  --cpu-policy  Instala los límites de CPU opcionales (no usados actualmente).
+  --no-system   No toca /etc ni usa sudo.
+USAGE
 }
 
-need_cmd install
-need_cmd cp
-need_cmd mkdir
+hardware=0 cpu_policy=0 system=1
+for arg in "$@"; do
+    case "$arg" in
+        --hardware) hardware=1 ;;
+        --cpu-policy) cpu_policy=1 ;;
+        --no-system) system=0 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+if [ "$system" = 0 ] && [ $((hardware + cpu_policy)) -gt 0 ]; then
+    printf '%s\n' '--no-system no se puede combinar con --hardware ni --cpu-policy.' >&2
+    exit 2
+fi
 
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP="$HOME/.config/cfg_backups/uconsole-dotfiles-$STAMP"
 mkdir -p "$BACKUP"
 
-if [ -e "$HOME/.profile" ]; then
-    cp -a "$HOME/.profile" "$BACKUP/profile"
+# put ORIGEN DESTINO: respalda lo que cambia, sustituye @HOME@ y reemplaza de
+# forma atómica, también si el programa está en ejecución.
+put() {
+    local tmp="$2.uconsole-new"
+    mkdir -p "$(dirname -- "$2")"
+    cp -p -- "$1" "$tmp"
+    if grep -qI . "$tmp"; then
+        sed -i "s|@HOME@|$HOME|g" "$tmp"
+    fi
+    if [ -e "$2" ] && ! cmp -s "$tmp" "$2"; then
+        mkdir -p "$BACKUP/$(dirname -- "${2#"$HOME"/}")"
+        cp -pL -- "$2" "$BACKUP/${2#"$HOME"/}"
+    fi
+    mv -f -- "$tmp" "$2"
+}
+
+put_tree() {
+    local file
+    while IFS= read -r -d '' file; do
+        put "$file" "$2/${file#"$1"/}"
+    done < <(find "$1" -type f -not -path '*/__pycache__/*' -print0)
+}
+
+for dir in "$ROOT"/config/*/; do
+    dir=${dir%/}
+    case "${dir##*/}" in
+        applications) put_tree "$dir" "$DATA/applications" ;;
+        *) put_tree "$dir" "$HOME/.config/${dir##*/}" ;;
+    esac
+done
+for file in brightness_osd.sh volume_osd.sh mimeapps.list; do
+    put "$ROOT/config/$file" "$HOME/.config/$file"
+done
+put_tree "$ROOT/bin" "$HOME/.local/bin"
+put_tree "$ROOT/lib" "$HOME/.local/lib"
+put_tree "$ROOT/icons" "$DATA/icons"
+put_tree "$ROOT/visualizer" "$DATA/uconsole-visualizer"
+mkdir -p "$DATA/wallpapers" "$HOME/.cache/hypr"
+
+# Conservar la calibración de batería si el equipo ya tiene una.
+for file in "$ROOT"/state/uconsole-battery/*; do
+    target="$STATE/uconsole-battery/${file##*/}"
+    [ -e "$target" ] || put "$file" "$target"
+done
+
+# Hyprland inicia estos programas; enmascararlos evita que arranquen dos veces.
+units="$HOME/.config/systemd/user"
+mkdir -p "$units/default.target.wants"
+for name in waybar hypridle hyprpaper hyprpolkitagent; do
+    if [ -f "$units/$name.service" ] && [ ! -L "$units/$name.service" ]; then
+        cp -p "$units/$name.service" "$BACKUP/"
+    fi
+    ln -sfn /dev/null "$units/$name.service"
+done
+ln -sfn "$units/uconsole-download-guard.service" \
+    "$units/default.target.wants/uconsole-download-guard.service"
+systemctl --user daemon-reload 2>/dev/null || true
+
+if [ "$system" = 1 ]; then
+    if [ -e /etc/keyd/default.conf ] && ! cmp -s "$ROOT/keyd/default.conf" /etc/keyd/default.conf; then
+        sudo cp -a /etc/keyd/default.conf "/etc/keyd/default.conf.backup.$STAMP"
+    fi
+    sudo install -D -m 0644 "$ROOT/keyd/default.conf" /etc/keyd/default.conf
+    sudo systemctl enable keyd
+    sudo systemctl restart keyd
 fi
 
-for dir in hypr waybar wofi foot dunst uconsole gtk-3.0 kanshi; do
-    if [ -e "$HOME/.config/$dir" ]; then
-        cp -a "$HOME/.config/$dir" "$BACKUP/"
-    fi
-done
-
-for file in brightness_osd.sh volume_osd.sh; do
-    if [ -e "$HOME/.config/$file" ]; then
-        cp -a "$HOME/.config/$file" "$BACKUP/"
-    fi
-done
-
-if [ -e "$HOME/.local/bin" ]; then
-    mkdir -p "$BACKUP/local-bin"
-    find "$HOME/.local/bin" -maxdepth 1 -type f -name 'uconsole-*' -exec cp -a {} "$BACKUP/local-bin/" \;
-    for file in Hyprland start-hyprland startx-hyprland Hyprland.drm-wrapper.bak; do
-        if [ -e "$HOME/.local/bin/$file" ]; then
-            cp -a "$HOME/.local/bin/$file" "$BACKUP/local-bin/"
+if [ "$hardware" = 1 ]; then
+    for file in "$ROOT"/system/udev/*.rules; do
+        target="/etc/udev/rules.d/${file##*/}"
+        if cmp -s "$file" "$target"; then
+            continue
         fi
+        if [ -e "$target" ]; then
+            sudo cp -p "$target" "$BACKUP/"
+        fi
+        sudo install -m 0644 "$file" "$target"
     done
+    sudo udevadm control --reload
+    printf 'Reglas udev instaladas; se aplican al reiniciar.\n'
 fi
 
-if [ -e /etc/keyd/default.conf ]; then
-    printf 'Backing up /etc/keyd/default.conf requires sudo.\n'
-    sudo cp -a /etc/keyd/default.conf "/etc/keyd/default.conf.backup.$(date +%Y%m%d-%H%M%S)"
-fi
-
-mkdir -p "$HOME/.config" "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/wallpapers" "$HOME/Pictures/Wallpapers"
-
-cp -a "$ROOT/config/hypr" "$HOME/.config/"
-cp -a "$ROOT/config/waybar" "$HOME/.config/"
-cp -a "$ROOT/config/wofi" "$HOME/.config/"
-cp -a "$ROOT/config/foot" "$HOME/.config/"
-cp -a "$ROOT/config/dunst" "$HOME/.config/"
-cp -a "$ROOT/config/uconsole" "$HOME/.config/"
-cp -a "$ROOT/config/gtk-3.0" "$HOME/.config/"
-cp -a "$ROOT/config/kanshi" "$HOME/.config/"
-cp -a "$ROOT/config/applications"/. "$HOME/.local/share/applications/"
-cp -a "$ROOT/config/brightness_osd.sh" "$HOME/.config/"
-cp -a "$ROOT/config/volume_osd.sh" "$HOME/.config/"
-chmod +x "$HOME/.config/brightness_osd.sh" "$HOME/.config/volume_osd.sh"
-cp -a "$ROOT/bin"/uconsole-* "$HOME/.local/bin/"
-chmod +x "$HOME/.local/bin"/uconsole-*
-for file in Hyprland Hyprland-mgpu start-hyprland; do
-    if [ -f "$ROOT/bin/$file" ]; then
-        cp -a "$ROOT/bin/$file" "$HOME/.local/bin/"
-        chmod +x "$HOME/.local/bin/$file"
-    fi
-done
-for file in mpvpaper mpvpaper-holder swww swww-daemon; do
-    if [ -f "$ROOT/bin/$file" ]; then
-        cp -a "$ROOT/bin/$file" "$HOME/.local/bin/"
-        chmod +x "$HOME/.local/bin/$file"
-    fi
-done
-rm -f "$HOME/.local/bin/uconsole-hypr-hotplug" \
-    "$HOME/.local/bin/Hyprland.drm-wrapper.bak" \
-    "$HOME/.local/bin/startx-hyprland"
-
-if [ -d "$ROOT/system" ]; then
-    printf 'Installing CPU power policy requires sudo.\n'
-    sudo install -m 0755 "$ROOT/system/uconsole-cpu-boot-cap" /usr/local/sbin/uconsole-cpu-boot-cap
-    sudo install -m 0755 "$ROOT/system/uconsole-cpu-power" /usr/local/sbin/uconsole-cpu-power
-    sudo install -m 0644 "$ROOT/system/uconsole-cpu-boot-cap.service" /etc/systemd/system/uconsole-cpu-boot-cap.service
-    sudo install -m 0644 "$ROOT/system/uconsole-cpu-power.service" /etc/systemd/system/uconsole-cpu-power.service
+if [ "$cpu_policy" = 1 ]; then
+    for name in uconsole-cpu-boot-cap uconsole-cpu-power; do
+        sudo install -m 0755 "$ROOT/system/$name" "/usr/local/sbin/$name"
+        sudo install -m 0644 "$ROOT/system/$name.service" "/etc/systemd/system/$name.service"
+    done
     sudo systemctl daemon-reload
     sudo systemctl enable uconsole-cpu-boot-cap.service uconsole-cpu-power.service
 fi
 
-if [ -f "$ROOT/keyd/default.conf" ]; then
-    sudo install -m 0644 "$ROOT/keyd/default.conf" /etc/keyd/default.conf
-    sudo systemctl enable --now keyd
-    sudo systemctl restart keyd
-fi
-
-if ! grep -q 'uconsole-fastfetch-shown' "$HOME/.bashrc" 2>/dev/null; then
-    cat >> "$HOME/.bashrc" <<'EOF'
-
-# Show compact system info once per graphical login session.
-if command -v fastfetch >/dev/null 2>&1 && [ -t 1 ]; then
-    uconsole_fastfetch_stamp="${XDG_RUNTIME_DIR:-/tmp}/uconsole-fastfetch-shown"
-    if [ ! -e "$uconsole_fastfetch_stamp" ]; then
-        : > "$uconsole_fastfetch_stamp"
-        fastfetch --logo none --key-width 8 --bar-width 8 --structure Title:OS:Kernel:Uptime:Packages:Shell:WM:Terminal:CPU:GPU:Memory:Disk:Battery
+# Arranque directo en TTY1, igual que en el equipo de origen. Se respeta
+# cualquier inicio existente (directo o con cuenta atrás) para no duplicarlo.
+if ! grep -qE 'start-hyprland|uconsole-tty-autostart' "$HOME/.profile" 2>/dev/null; then
+    if [ -e "$HOME/.profile" ]; then
+        cp -p "$HOME/.profile" "$BACKUP/profile"
     fi
-    unset uconsole_fastfetch_stamp
+    cat >> "$HOME/.profile" <<'PROFILE'
+
+# Start Hyprland on the local console. When it exits, keep this shell open.
+if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    "$HOME/.local/bin/start-hyprland"
 fi
-EOF
+PROFILE
 fi
 
-if ! grep -q 'uconsole-tty-autostart' "$HOME/.profile" 2>/dev/null; then
-    cat >> "$HOME/.profile" <<'EOF'
-
-# On local TTY1, start Hyprland after a cancellable three-second countdown.
-if [ -x "$HOME/.local/bin/uconsole-tty-autostart" ]; then
-    "$HOME/.local/bin/uconsole-tty-autostart"
-fi
-EOF
-fi
-
-printf 'Installed. Backup: %s\n' "$BACKUP"
-printf 'TTY1 starts Hyprland after three seconds; press any key to stay in the terminal.\n'
+printf 'Instalado. Copia de lo reemplazado: %s\n' "$BACKUP"
+printf 'Inicia sesión en TTY1 para abrir Hyprland.\n'

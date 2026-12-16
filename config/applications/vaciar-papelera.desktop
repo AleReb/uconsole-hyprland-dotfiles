@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Vaciar papelera
+Comment=Eliminar permanentemente el contenido de la papelera
+Exec=@HOME@/.local/bin/uconsole-vaciar-papelera
+Icon=user-trash
+Terminal=false
+Categories=Utility;

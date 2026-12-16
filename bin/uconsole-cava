@@ -1,6 +1,18 @@
 #!/bin/sh
-if ! command -v cava >/dev/null 2>&1; then
-    exec foot --title "CAVA" sh -c 'printf "%s\n\n" "CAVA is not installed." "Install it with: sudo apt install cava"; read _'
+set -eu
+
+if [ "${1:-}" = "--original" ]; then
+    conf="$HOME/.config/cava/uconsole-theme.conf"
+    if [ -f "$conf" ]; then
+        exec foot --title "CAVA audio visualizer" cava -p "$conf"
+    fi
+    exec foot --title "CAVA audio visualizer" cava
 fi
 
-exec foot --title "CAVA audio visualizer" cava
+app="${XDG_DATA_HOME:-$HOME/.local/share}/uconsole-visualizer/app.py"
+if [ ! -r "$app" ]; then
+    printf 'Visualizador no instalado: %s\n' "$app" >&2
+    exit 1
+fi
+
+exec python3 "$app" "$@"

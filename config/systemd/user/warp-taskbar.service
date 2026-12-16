@@ -1,0 +1,12 @@
+[Unit]
+Description=Cloudflare One Client
+Requires=dbus.socket
+After=dbus.socket
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=com.cloudflare.WarpTaskbar
+ExecStartPre=/usr/bin/systemctl --no-ask-password start warp-svc.service
+ExecStart=/usr/bin/python3 %h/.local/bin/uconsole-cloudflare-window.py
+ExecStopPost=/usr/bin/systemctl --no-ask-password stop warp-svc.service

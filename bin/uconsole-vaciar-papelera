@@ -1,0 +1,7 @@
+#!/bin/sh
+zenity --question --title='Vaciar papelera' --text='¿Quieres borrar permanentemente todos los archivos de la papelera?' --ok-label='Vaciar papelera' --cancel-label='Cancelar' || exit 0
+if gio trash --empty; then
+    zenity --info --title='Papelera' --text='La papelera se vació correctamente.'
+else
+    zenity --error --title='Papelera' --text='No se pudo vaciar toda la papelera.'
+fi

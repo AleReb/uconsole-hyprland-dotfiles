@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+"""Oculta Cloudflare solo cuando se pulsa fuera de su ventana."""
+import json
+import subprocess
+
+
+def main():
+    try:
+        clients = json.loads(subprocess.check_output(["hyprctl", "-j", "clients"], timeout=2))
+        windows = [w for w in clients
+                   if w.get("class", "").lower() == "warp-taskbar"
+                   and w.get("mapped") and not w.get("hidden")]
+        if not windows:
+            return
+        cursor = json.loads(subprocess.check_output(["hyprctl", "-j", "cursorpos"], timeout=2))
+        for window in windows:
+            x, y = window["at"]
+            width, height = window["size"]
+            if x - 6 <= cursor["x"] < x + width + 6 and y - 6 <= cursor["y"] < y + height + 6:
+                return
+        for window in windows:
+            subprocess.run(["hyprctl", "dispatch", "closewindow", "address:" + window["address"]],
+                           timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+
+
+if __name__ == "__main__":
+    main()

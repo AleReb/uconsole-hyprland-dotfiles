@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Un aviso por descarga, sólo con reserva útil válida y baja durante 20 s."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+from uconsole_battery_estimate import estimate
+
+
+def main():
+    root = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'uconsole-battery'
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / 'low-notification.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        marker = root / 'low-notification.sent'
+        pending = root / 'low-notification.pending'
+        def reset_pending():
+            pending.unlink(missing_ok=True)
+        try:
+            online = int(Path('/sys/class/power_supply/axp22x-ac/online').read_text().strip())
+        except (OSError, ValueError):
+            reset_pending()
+            return
+        if online == 1:
+            marker.unlink(missing_ok=True)
+            reset_pending()
+            return
+        if online != 0 or marker.exists():
+            reset_pending()
+            return
+        try:
+            battery = Path('/sys/class/power_supply/axp20x-battery')
+            present = int((battery / 'present').read_text())
+            voltage = int((battery / 'voltage_now').read_text())
+            current = int((battery / 'current_now').read_text())
+            status = (battery / 'status').read_text().strip()
+        except (OSError, ValueError):
+            reset_pending()
+            return
+        if present != 1 or status != 'Discharging' or current >= 0 or not 2900000 <= voltage <= 4300000:
+            reset_pending()
+            return
+        projection = estimate(voltage, current, status)
+        if projection is None or not 0 <= projection['pct'] <= 20:
+            reset_pending()
+            return
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        now = time.monotonic()
+        try:
+            previous = json.loads(pending.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if previous.get('boot') != boot or not 0 <= now-previous.get('last', -1000) <= 30:
+            previous = {'boot':boot, 'since':now}
+        previous['last'] = now
+        pending.write_text(json.dumps(previous))
+        if now-previous['since'] < 20:
+            return
+        message = f"Reserva útil aproximada: {projection['pct']} %. Conecte el cargador."
+        result = subprocess.run(
+            ['notify-send', '--app-name=Batería', '--urgency=critical',
+             '--icon=battery-caution', 'Batería baja: conecte el cargador', message],
+            timeout=5, check=False)
+        if result.returncode == 0:
+            marker.write_text(message + '\n')
+            reset_pending()
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, subprocess.TimeoutExpired):
+        pass

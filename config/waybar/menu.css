@@ -1,0 +1,10 @@
+window {
+  background-color: rgba(26, 27, 38, 0.98); color: #c0caf5;
+  font-family: "JetBrainsMono Nerd Font"; font-size: 14px;
+  border: 1px solid alpha(#7aa2f7, 0.35); border-radius: 0px;
+}
+#outer-box { padding: 12px; }
+#input { padding: 12px; margin-bottom: 10px; border-radius: 0px;
+  background-color: #1a1b26; color: #c0caf5; border: 1px solid alpha(#c0caf5, 0.12); }
+#entry { padding: 14px 12px; border-radius: 0px; }
+#entry:selected { background-color: alpha(#7aa2f7, 0.2); color: #7aa2f7; }

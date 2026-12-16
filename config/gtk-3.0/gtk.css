@@ -1,13 +1,13 @@
 tooltip, .tooltip {
-  background-color: rgba(31, 35, 40, 0.96);
-  color: #f8fafc;
-  border: 1px solid #c79bf0;
-  border-radius: 10px;
+  background-color: rgba(26, 27, 38, 0.96);
+  color: #c0caf5;
+  border: 1px solid #bb9af7;
+  border-radius: 0px;
   padding: 8px 10px;
 }
 
 tooltip label, .tooltip label {
-  color: #f8fafc;
+  color: #c0caf5;
 }
 
 #yad-calendar-widget,

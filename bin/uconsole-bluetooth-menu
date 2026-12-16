@@ -1,0 +1,91 @@
+#!/bin/sh
+set -eu
+
+notify() {
+    title="$1"
+    body="$2"
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send "$title" "$body"
+    else
+        printf '%s: %s\n' "$title" "$body" >&2
+    fi
+}
+
+pick() {
+    prompt="$1"
+    if command -v wofi >/dev/null 2>&1; then
+        wofi --show dmenu --prompt "$prompt" --width 460 --height 360
+    else
+        exec foot -e bluetoothctl
+    fi
+}
+
+run_bluetoothctl() {
+    label="$1"
+    shift
+    for argument do
+        [ -n "$argument" ] || return 0
+    done
+    output="$(bluetoothctl --timeout 30 "$@" 2>&1 || true)"
+    [ -n "$output" ] || output="Done"
+    notify "Bluetooth" "$label: $output"
+}
+
+device_address() {
+    awk '/^Device / {print $2; exit}'
+}
+
+choose_device() {
+    prompt="$1"
+    shift
+    devices="$(bluetoothctl "$@" 2>/dev/null || true)"
+    if [ -z "$devices" ]; then
+        notify "Bluetooth" "No devices found"
+        exit 0
+    fi
+
+    selected="$(printf '%s\n' "$devices" | pick "$prompt" || true)"
+    [ -n "$selected" ] || exit 0
+    printf '%s\n' "$selected" | device_address
+}
+
+open_pairing_console() {
+    exec @HOME@/.local/bin/blueman-manager
+}
+
+action="$(printf '%s\n' \
+    "Add / pair device" \
+    "Connect paired device" \
+    "Disconnect device" \
+    "Remove device" \
+    "Power on" \
+    "Power off" \
+    "Open bluetoothctl" |
+    pick "Bluetooth" || true)"
+
+case "$action" in
+    "Add / pair device")
+        open_pairing_console
+        ;;
+    "Connect paired device")
+        address="$(choose_device "Connect" devices Paired)"
+        run_bluetoothctl "Connect" connect "$address"
+        ;;
+    "Disconnect device")
+        address="$(choose_device "Disconnect" devices Connected)"
+        run_bluetoothctl "Disconnect" disconnect "$address"
+        ;;
+    "Remove device")
+        address="$(choose_device "Remove" devices)"
+        run_bluetoothctl "Remove" remove "$address"
+        ;;
+    "Power on")
+        run_bluetoothctl "Power on" power on
+        ;;
+    "Power off")
+        run_bluetoothctl "Power off" power off
+        ;;
+    "Open bluetoothctl")
+        exec foot -e bluetoothctl
+        ;;
+esac

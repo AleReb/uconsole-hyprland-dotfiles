@@ -5,9 +5,10 @@ Portable Debian 13 / Raspberry Pi CM5 Hyprland setup for the ClockworkPi uConsol
 ## Included
 
 - Hyprland configuration tuned for the rotated uConsole display.
-- Full-width Omarchy-inspired Waybar with workspaces, date/time, a DST-safe calendar tooltip, temperature, CPU, GPU, volume, battery, and tray. A globally rounded pill interface remains selectable.
+- Omarchy-inspired Waybar, vertical on the left by default and movable to any edge, with power button, workspaces, date/time, a DST-safe calendar tooltip, temperature, CPU, GPU, volume, battery, and tray. A globally rounded pill interface remains selectable.
+- Menus for power, screen idle/suspend times, bar position, theme, font, UI style, wallpaper, and Bluetooth.
 - NetworkManager and Blueman tray icons for WiFi and Bluetooth status/changes.
-- Wofi launcher, Foot terminal, Dunst notifications, CAVA audio visualizer, and independent theme, font, and global UI style selectors.
+- Wofi launcher, Foot terminal, Dunst notifications, modular CAVA/Pygame music visualizer with twelve selectable modes, and independent theme, font, and global UI style selectors.
 - Tokyo Night, Catppuccin Mocha, Gruvbox Dark, Nord, Dracula, and the previous local palettes.
 - JetBrainsMono Nerd Font for the interface and terminal, with selectable local fallbacks.
 - `keyd` remaps:
@@ -17,10 +18,25 @@ Portable Debian 13 / Raspberry Pi CM5 Hyprland setup for the ClockworkPi uConsol
 - Animated GIF wallpapers through bundled ARM64 `mpvpaper`, with a capped decoder.
 - Persistent GIF optimization helpers for faster boot wallpaper loading.
 - Hyprland launch wrappers that keep DSI active and support HDMI hotplug without restarting the session.
-- Early-boot and AC/battery CPU frequency policy for USB-backed startup stability.
+- Optional early-boot and AC/battery CPU frequency policy for USB-backed startup stability (`--cpu-policy`).
 - AXP battery status with voltage, power flow, and time estimate in Waybar.
 - PipeWire volume keys with optional software boost up to 200%.
-- Compact `fastfetch` once per graphical login session.
+
+## Music visualizer
+
+Press **Super + Shift + C** to open it. Move the pointer over the window to
+reveal the left/right arrows, then click to switch between CAVA original,
+Anillo radial, Horizonte, Aurora, Winamp moderno, Cascada, Mandala,
+Terreno de alambre, Pulso, Túnel espectral, Espiral eléctrica, and Nebulosa. The
+controls hide after ten seconds without mouse movement, even in fullscreen.
+The keyboard arrow keys also work. Run `uconsole-cava --original` for the exact
+original CAVA terminal window. The selected view is remembered,
+and its colors follow the current uConsole theme. Press `R` to reload colors
+after changing the theme. Press `Esc` to close.
+
+The renderer uses CAVA's raw output with 64 bands at 30 FPS. Its portable
+modules and instructions for adding another view are in
+[`visualizer/README.md`](visualizer/README.md).
 
 ## Quick Install
 
@@ -32,19 +48,67 @@ cd ~/uconsole-hyprland-dotfiles
 ./install.sh
 ```
 
-The installer does not enable a display manager or change the system's default
-boot target. On TTY1 it shows a three-second countdown and starts the validated
-graphical session automatically. Press any key during the countdown to stay in
-the terminal. Manual startup remains available with:
+On the original uConsole, add `--hardware` to restore its udev rules too:
 
 ```sh
-start-hyprland
+./install.sh --hardware
 ```
 
-During early boot the CPU is capped at 1.8 GHz to reduce demand while USB-backed
-filesystems are checked and mounted. After Hyprland has been stable for ten
-seconds, the dynamic policy permits 2.4 GHz while discharging and the configured
-3 GHz ceiling while external power is present.
+Those rules keep the MediaTek `0e8d:7961` Bluetooth disabled (its Wi-Fi keeps
+working), disable USB power saving for the UB500, set the WD SN740 to PS2, and
+set the battery charge current to 2.1 A. **The charge current depends on the
+installed cells: review `system/udev/99-uconsole-charging.rules` before using
+it on another device.**
+
+The installer replaces the desktop configuration and saves every file it
+changes under `~/.config/cfg_backups/`. It does not enable a display manager or
+change the default boot target. Logging in on TTY1 starts Hyprland directly;
+leaving Hyprland returns to the shell. An existing `start-hyprland` or
+`uconsole-tty-autostart` line in `~/.profile` is kept as it is.
+
+The CPU frequency policy is no longer installed by default. `--cpu-policy`
+restores it: 1.8 GHz during early boot, then 2.4 GHz on battery and 3 GHz on
+external power.
+
+### Not included
+
+- Wallpapers: copy `~/.local/share/wallpapers` separately.
+- Google Chrome and VS Code, which `Super + B` and `Super + C` open; they are not Debian packages.
+- Cloudflare One Client, saved Wi-Fi networks, and the Remmina connection.
+- Game launchers, and the kernel with suspend support, which is in
+  [uconsole-cm5-suspend](https://github.com/AleReb/uconsole-cm5-suspend).
+- TTY1 autologin, which is set with `raspi-config`.
+
+## Saving the current configuration
+
+After changing menus, scripts, or themes on the device, copy the live
+configuration into this repository and publish it:
+
+```sh
+./scripts/sync-from-live.sh
+git diff
+git add -A && git commit -m "Update live configuration" && git push
+```
+
+The home directory is stored as `@HOME@` and replaced during installation, so
+the files work under any user name. A new configuration file outside the
+existing `uconsole*` scripts must be added to the list in
+`scripts/sync-from-live.sh`.
+
+## NVMe PCIe speed: usage experience
+
+On this CM5 uConsole with a WD SN740 NVMe drive, PCIe Gen 2 x1 was kept after
+testing Gen 1 x1 and Gen 2 x1 on 2026-10-01. A 512 MiB direct sequential read
+measured 237 MB/s at Gen 1 (2.5 GT/s) and 473 MB/s at Gen 2 (5.0 GT/s).
+With the display brightness at 1/9, no charger connected, and the system idle,
+the AXP battery sensor reported about 7.0 W for the whole device in both cases.
+The small difference between readings was not measurable as a reliable power
+saving or cost. Gen 2 provided almost twice the read speed with no observable
+change in idle battery draw, so it remains the preferred setting here.
+
+The effective setting on this machine is `dtparam=pciex1_gen=2` in
+`/boot/firmware/config.txt`. Gen 3 was not tested: the [CM5 datasheet](https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf)
+describes that mode as unsupported and potentially unreliable.
 
 The full installer enables Debian `trixie-backports` when needed, installs the
 JetBrainsMono Nerd Font release pinned by
@@ -149,6 +213,10 @@ only the isolated display fix, run:
 ## Main Shortcuts
 
 - `Super + H`: local keybinding help.
+- `Super + K`: power menu; then `A` power off, `R` reboot, `S` suspend, `T` exit to terminal.
+- `Super + I`: screen-off and suspend times.
+- `Super + Ctrl + B`: bar position (left, right, top, bottom).
+- `Ctrl + D`: application launcher (alias).
 - `Super + Enter`: terminal.
 - `Super + T`: terminal alias.
 - `Super + D`: application launcher.
@@ -156,7 +224,7 @@ only the isolated display fix, run:
 - `Super + B`: browser.
 - `Super + C`: editor.
 - `Super + Shift + H`: report/apply the display fallback; patched hotplug does not restart Hyprland.
-- `Super + Shift + W`: wallpaper picker.
+- `Super + W` or `Super + Shift + W`: wallpaper picker.
 - `Super + Shift + .`: next wallpaper.
 - `Super + Shift + ,`: previous wallpaper.
 - `Super + Shift + T`: theme picker.

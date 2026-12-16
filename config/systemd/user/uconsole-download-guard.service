@@ -1,0 +1,11 @@
+[Unit]
+Description=Evitar bloqueo y suspensión durante descargas del navegador
+After=dbus.service
+
+[Service]
+ExecStart=/usr/bin/python3 @HOME@/.local/bin/uconsole-download-guard
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

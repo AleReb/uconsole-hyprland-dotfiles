@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+import os, subprocess
+from pathlib import Path
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gio, GLib
+
+class Menu(Gtk.Window):
+    def __init__(self):
+        super().__init__(title='Aplicaciones')
+        self.set_default_size(620, 540)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
+        self.add(box)
+        self.search = Gtk.SearchEntry(placeholder_text='Buscar aplicaciones')
+        box.pack_start(self.search, False, False, 0)
+        self.store = Gtk.ListStore(str, str, object)
+        self.filtered = self.store.filter_new()
+        self.filtered.set_visible_func(lambda model, it, data: self.search.get_text().casefold() in model[it][0].casefold())
+        self.search.connect('search-changed', lambda *_: self.filtered.refilter())
+        self.view = Gtk.TreeView(model=self.filtered)
+        self.view.append_column(Gtk.TreeViewColumn('Aplicación', Gtk.CellRendererText(), text=0))
+        self.view.connect('row-activated', self.launch)
+        self.view.connect('button-press-event', self.click)
+        scroller = Gtk.ScrolledWindow(); scroller.add(self.view); box.pack_start(scroller, True, True, 0)
+        self.refresh()
+        self.connect('destroy', Gtk.main_quit)
+        self.show_all()
+        self.search.grab_focus()
+    def refresh(self):
+        self.store.clear()
+        for app in sorted(Gio.AppInfo.get_all(), key=lambda a: a.get_display_name().casefold()):
+            if app.should_show() and isinstance(app, Gio.DesktopAppInfo) and app.get_filename():
+                self.store.append([app.get_display_name(), app.get_filename(), app])
+    def launch(self, view, path, col):
+        app = self.filtered[path][2]
+        try: app.launch([], None); Gtk.main_quit()
+        except GLib.Error as e: self.error(str(e))
+    def error(self, message):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=message); d.run(); d.destroy()
+    def click(self, view, event):
+        if event.button != 3: return False
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        if not hit: return False
+        path = hit[0]; view.get_selection().select_path(path)
+        app = self.filtered[path][2]; filename = self.filtered[path][1]
+        menu = Gtk.Menu()
+        show = Gtk.MenuItem(label='Ver archivo del acceso directo')
+        show.connect('activate', lambda *_: subprocess.Popen(['pcmanfm', '--select', filename]))
+        menu.append(show)
+        remove = Gtk.MenuItem(label='Quitar acceso del menú')
+        remove.connect('activate', lambda *_: self.remove(app))
+        menu.append(remove); menu.show_all(); menu.popup_at_pointer(event)
+        return True
+    def remove(self, app):
+        name = app.get_display_name()
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text='¿Quitar «%s» del menú?' % name)
+        d.format_secondary_text('La aplicación no se desinstalará.')
+        d.add_buttons('Cancelar', Gtk.ResponseType.CANCEL, 'Quitar', Gtk.ResponseType.OK)
+        response = d.run(); d.destroy()
+        if response != Gtk.ResponseType.OK: return
+        try:
+            desktop_id = app.get_id()
+            if not desktop_id or '/' in desktop_id: raise ValueError('No se pudo identificar el acceso.')
+            target = Path(GLib.get_user_data_dir()) / 'applications' / desktop_id
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('[Desktop Entry]\nType=Application\nName=Oculto\nHidden=true\n', encoding='utf-8')
+            Gio.AppInfoMonitor.get().emit('changed')
+            self.refresh()
+        except (OSError, ValueError, GLib.Error) as e: self.error(str(e))
+
+Menu(); Gtk.main()

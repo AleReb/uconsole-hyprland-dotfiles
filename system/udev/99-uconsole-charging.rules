@@ -1,0 +1,1 @@
+KERNEL=="axp20x-battery", ATTR{constant_charge_current_max}="2100000", ATTR{constant_charge_current}="2100000"

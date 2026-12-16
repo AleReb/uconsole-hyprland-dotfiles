@@ -1,0 +1,60 @@
+#!/usr/bin/python3
+"""Reinicia la radio Wi-Fi mediante NetworkManager, conservando los perfiles."""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import time
+
+
+def notify(message, error=False):
+    subprocess.run(
+        ['notify-send', '-a', 'Wi-Fi', '-i', 'network-wireless',
+         '-u', 'critical' if error else 'normal', 'Reiniciar Wi-Fi', message],
+        check=False, timeout=5)
+
+
+def nmcli(*args, timeout=15):
+    result = subprocess.run(['nmcli', *args], capture_output=True, text=True,
+                            timeout=timeout, env={**os.environ, 'LC_ALL': 'C'})
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip())
+    return result.stdout.strip()
+
+
+def main():
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%s' % os.getuid()))
+    with (runtime / 'uconsole-reiniciar-wifi.lock').open('w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            notify('Ya hay un reinicio de Wi-Fi en curso.')
+            return
+        try:
+            devices = nmcli('-t', '-f', 'DEVICE,TYPE', 'device').splitlines()
+            wifi = [line.rsplit(':', 1)[0] for line in devices if line.endswith(':wifi')]
+            if not wifi:
+                raise RuntimeError('No se encontró un adaptador Wi-Fi.')
+            notify('Reiniciando el Wi-Fi del uConsole… La conexión se cortará unos segundos.')
+            try:
+                nmcli('radio', 'wifi', 'off')
+                time.sleep(3)
+            finally:
+                # Incluso si falla el apagado, intentar dejar la radio encendida.
+                nmcli('radio', 'wifi', 'on')
+            for device in wifi:
+                nmcli('device', 'set', device, 'autoconnect', 'yes')
+            # NetworkManager elige una red guardada sin cambiar sus contraseñas.
+            for _ in range(20):
+                states = nmcli('-t', '-f', 'TYPE,STATE', 'device').splitlines()
+                if 'wifi:connected' in states:
+                    notify('Wi-Fi reiniciado y conectado.')
+                    return
+                time.sleep(1)
+            notify('Wi-Fi reiniciado. Si sigue sin conectar, elige una red desde el icono de Wi-Fi.')
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            notify('No se pudo completar el reinicio: %s' % error, error=True)
+
+
+if __name__ == '__main__':
+    main()

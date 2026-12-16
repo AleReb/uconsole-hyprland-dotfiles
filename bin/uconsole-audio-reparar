@@ -1,0 +1,30 @@
+#!/bin/sh
+# Recuperación manual para el RP1 del uConsole. No cambia el arranque.
+set -eu
+status=/proc/asound/uConsole/pcm0p/sub0/status
+if ! grep -qx closed "$status"; then
+    echo "Pausa el audio, espera unos segundos y vuelve a intentarlo. La salida interna debe estar libre." >&2
+    exit 1
+fi
+/usr/bin/pkexec /bin/sh -ec '
+cd /sys/bus/platform/drivers
+card=asoc-simple-card
+out=rp1-audio-out
+dev=1f00094000.audio_out
+test -L "$out/$dev" && test -L "$card/uconsole-sound" || exit 1
+grep -qx closed /proc/asound/uConsole/pcm0p/sub0/status || { echo "Audio ocupado"; exit 1; }
+restore() {
+    if [ ! -L "$out/$dev" ]; then echo "$dev" > "$out/bind" || return 1; fi
+    if [ ! -L "$card/uconsole-sound" ]; then echo uconsole-sound > "$card/bind" || return 1; fi
+}
+trap restore EXIT
+trap "exit 1" HUP INT TERM
+# Desconectar primero la tarjeta evita que ASoC conserve la interfaz anterior.
+echo uconsole-sound > "$card/unbind"
+echo "$dev" > "$out/unbind"
+restore
+trap - EXIT HUP INT TERM
+test -e /proc/asound/uConsole/pcm0p/sub0/status
+'
+sleep 2
+wpctl status | grep -E 'Internal Speakers|Headphones' || echo "Verifica la salida en PipeWire."

@@ -1,0 +1,2 @@
+# Keep USB power saving disabled only for the TP-Link UB500 2357:0604.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2357", ATTR{idProduct}=="0604", TEST=="power/control", ATTR{power/control}="on"

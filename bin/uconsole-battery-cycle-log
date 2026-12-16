@@ -1,0 +1,77 @@
+#!/bin/sh
+
+set -eu
+
+battery_dir=/sys/class/power_supply/axp20x-battery
+ac_dir=/sys/class/power_supply/axp22x-ac
+interval=${1:-60}
+
+case "$interval" in
+    ''|*[!0-9]*)
+        echo "Uso: uconsole-battery-cycle-log [segundos]" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$interval" -lt 5 ]; then
+    echo "El intervalo minimo es de 5 segundos." >&2
+    exit 2
+fi
+
+if [ ! -r "$battery_dir/power_now" ]; then
+    echo "No se encontro el medidor AXP20x en $battery_dir" >&2
+    exit 1
+fi
+
+state_root=${XDG_STATE_HOME:-"$HOME/.local/state"}
+log_dir="$state_root/uconsole-battery"
+mkdir -p "$log_dir"
+log_file="$log_dir/cycle-$(date +%Y%m%d-%H%M%S).csv"
+
+printf '%s\n' 'iso_time,epoch,capacity_pct,voltage_v,current_a,power_w,status,ac_online,calibrate,discharged_wh' > "$log_file"
+echo "Registrando el ciclo en: $log_file"
+echo "Dejalo funcionando hasta el apagado automatico. Ctrl+C lo detiene."
+
+previous_epoch=
+previous_power_uw=0
+previous_status=
+total_wh=0
+
+while :; do
+    epoch=$(date +%s)
+    iso_time=$(date -Is)
+    capacity=$(cat "$battery_dir/capacity")
+    voltage_uv=$(cat "$battery_dir/voltage_now")
+    current_ua=$(cat "$battery_dir/current_now")
+    power_uw=$(cat "$battery_dir/power_now")
+    status=$(cat "$battery_dir/status")
+    calibrate=$(cat "$battery_dir/calibrate")
+    ac_online=0
+    if [ -r "$ac_dir/online" ]; then
+        ac_online=$(cat "$ac_dir/online")
+    fi
+
+    absolute_power_uw=$power_uw
+    if [ "$absolute_power_uw" -lt 0 ]; then
+        absolute_power_uw=$((-absolute_power_uw))
+    fi
+
+    if [ -n "$previous_epoch" ] && [ "$status" = Discharging ] && [ "$previous_status" = Discharging ]; then
+        elapsed=$((epoch - previous_epoch))
+        total_wh=$(awk -v total="$total_wh" -v previous="$previous_power_uw" -v current="$absolute_power_uw" -v seconds="$elapsed" 'BEGIN { printf "%.6f", total + (((previous + current) / 2) * seconds / 3600 / 1000000) }')
+    fi
+
+    voltage_v=$(awk -v value="$voltage_uv" 'BEGIN { printf "%.6f", value / 1000000 }')
+    current_a=$(awk -v value="$current_ua" 'BEGIN { printf "%.6f", value / 1000000 }')
+    power_w=$(awk -v value="$power_uw" 'BEGIN { printf "%.6f", value / 1000000 }')
+
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+        "$iso_time" "$epoch" "$capacity" "$voltage_v" "$current_a" "$power_w" \
+        "$status" "$ac_online" "$calibrate" "$total_wh" >> "$log_file"
+
+    sync -f "$log_file" 2>/dev/null || true
+    previous_epoch=$epoch
+    previous_power_uw=$absolute_power_uw
+    previous_status=$status
+    sleep "$interval"
+done

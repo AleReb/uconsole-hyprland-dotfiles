@@ -1,0 +1,2 @@
+# Disable only Bluetooth interface 00 of MediaTek 0e8d:7961; keep Wi-Fi interface 03.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTRS{idVendor}=="0e8d", ATTRS{idProduct}=="7961", ATTR{bInterfaceNumber}=="00", ATTR{authorized}="0"

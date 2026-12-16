@@ -1,0 +1,175 @@
+#!/bin/sh
+set -u
+
+LOG=${XDG_RUNTIME_DIR:-/tmp}/uconsole-hdmi.log
+INTERNAL_X=1200
+HDMI_SCALE=1.12
+STATE_FILE=${XDG_CACHE_HOME:-$HOME/.cache}/uconsole/wallpaper
+FALLBACK_WALLPAPER=$HOME/.local/share/wallpapers/fallout.png
+
+log() {
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+notify() {
+    notify-send "HDMI" "$1" >/dev/null 2>&1 || true
+}
+
+hypr_output_has_modes() {
+    output=$1
+    hyprctl monitors all 2>/dev/null | awk -v output="$output" '
+        $1 == "Monitor" && $2 == output { found = 1; next }
+        found && /^Monitor / { exit }
+        found && /^[[:space:]]+availableModes:/ && $0 !~ /availableModes:[[:space:]]*$/ { ok = 1 }
+        END { exit ok ? 0 : 1 }
+    '
+}
+
+connected() {
+    output=$1
+    status="/sys/class/drm/card2-$output/status"
+
+    if [ -r "$status" ]; then
+        [ "$(cat "$status" 2>/dev/null)" = connected ]
+        return $?
+    fi
+
+    hypr_output_has_modes "$output"
+}
+
+enabled() {
+    output=$1
+    hyprctl monitors all 2>/dev/null | awk -v output="$output" '
+        $1 == "Monitor" && $2 == output { found = 1; next }
+        found && /^Monitor / { exit }
+        found && /^[[:space:]]+disabled: false/ { ok = 1 }
+        END { exit ok ? 0 : 1 }
+    '
+}
+
+scale_for_output() {
+    output=$1
+    hyprctl monitors all 2>/dev/null | awk -v output="$output" '
+        $1 == "Monitor" && $2 == output { found = 1; next }
+        found && /^Monitor / { exit }
+        found && /^[[:space:]]+scale:/ { print $2; ok = 1; exit }
+        END { exit ok ? 0 : 1 }
+    '
+}
+
+active_hdmi() {
+    for output in HDMI-A-1 HDMI-A-2; do
+        if connected "$output"; then
+            printf '%s\n' "$output"
+            return 0
+        fi
+    done
+    return 1
+}
+
+poster_for_wallpaper() {
+    img=$1
+    case "$img" in
+        *.[Gg][Ii][Ff])
+            dir=$(dirname "$img")
+            base=$(basename "$img" .gif)
+            case "$base" in
+                *.GIF) base=$(basename "$img" .GIF) ;;
+            esac
+            poster="$dir/$base.swww.png"
+            [ -f "$poster" ] && {
+                printf '%s\n' "$poster"
+                return 0
+            }
+            ;;
+    esac
+
+    [ -f "$img" ] && printf '%s\n' "$img"
+}
+
+apply_hdmi_wallpaper() {
+    output=$1
+    img=$(cat "$STATE_FILE" 2>/dev/null || true)
+    img=$(poster_for_wallpaper "$img" 2>/dev/null || true)
+    [ -n "$img" ] || img=$FALLBACK_WALLPAPER
+    [ -f "$img" ] || return 0
+
+    if command -v swww >/dev/null 2>&1 && swww query >/dev/null 2>&1; then
+        swww img "$img" --outputs "$output" --resize fit --transition-type none >/dev/null 2>&1 || true
+    fi
+}
+
+enable_hdmi() {
+    mode=${1:-preferred}
+    output=$(active_hdmi) || {
+        log "No connected HDMI output"
+        notify "No hay HDMI conectado."
+        return 1
+    }
+
+    hyprctl keyword monitor "$output,$mode,${INTERNAL_X}x0,$HDMI_SCALE" >/dev/null || return 1
+    hyprctl dispatch moveworkspacetomonitor 2 "$output" >/dev/null 2>&1 || true
+    apply_hdmi_wallpaper "$output"
+    log "Enabled $output mode=$mode scale=$HDMI_SCALE"
+    notify "$output activado como segundo monitor."
+}
+
+disable_hdmi() {
+    for output in HDMI-A-1 HDMI-A-2; do
+        hyprctl keyword monitor "$output,disable" >/dev/null 2>&1 || true
+    done
+    log "Disabled HDMI outputs"
+    notify "HDMI desactivado."
+}
+
+status_hdmi() {
+    for output in HDMI-A-1 HDMI-A-2; do
+        if connected "$output"; then
+            if enabled "$output"; then
+                scale=$(scale_for_output "$output" 2>/dev/null || printf unknown)
+                printf '%s connected enabled scale=%s\n' "$output" "$scale"
+            else
+                printf '%s connected disabled\n' "$output"
+            fi
+        else
+            printf '%s disconnected\n' "$output"
+        fi
+    done
+}
+
+case "${1:-toggle}" in
+    on|enable)
+        enable_hdmi
+        ;;
+    safe)
+        enable_hdmi "1280x720@60"
+        ;;
+    low)
+        enable_hdmi "1024x768@60"
+        ;;
+    off|disable)
+        disable_hdmi
+        ;;
+    apply)
+        if active_hdmi >/dev/null; then
+            enable_hdmi
+        else
+            disable_hdmi
+        fi
+        ;;
+    status)
+        status_hdmi
+        ;;
+    toggle)
+        output=$(active_hdmi || true)
+        if [ -n "$output" ] && enabled "$output"; then
+            disable_hdmi
+        else
+            enable_hdmi
+        fi
+        ;;
+    *)
+        printf 'Usage: %s [toggle|on|off|apply|safe|low|status]\n' "$0" >&2
+        exit 2
+        ;;
+esac

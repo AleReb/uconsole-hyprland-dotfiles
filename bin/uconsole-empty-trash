@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send "$@"
+    fi
+}
+
+confirm() {
+    if command -v yad >/dev/null 2>&1; then
+        yad --title="Vaciar papelera" \
+            --window-icon=user-trash \
+            --image=user-trash \
+            --text="¿Vaciar la papelera definitivamente?" \
+            --button="Cancelar:1" \
+            --button="Vaciar:0"
+        return $?
+    fi
+
+    if command -v zenity >/dev/null 2>&1; then
+        zenity --question \
+            --title="Vaciar papelera" \
+            --icon-name=user-trash \
+            --text="¿Vaciar la papelera definitivamente?"
+        return $?
+    fi
+
+    return 0
+}
+
+confirm || exit 0
+
+if command -v gio >/dev/null 2>&1; then
+    if gio trash --empty; then
+        notify "Papelera vaciada"
+        exit 0
+    fi
+
+    notify "No se pudo vaciar la papelera" "gio trash --empty fallo"
+    exit 1
+fi
+
+trash_dir="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"
+mkdir -p "$trash_dir/files" "$trash_dir/info"
+
+find "$trash_dir/files" "$trash_dir/info" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+notify "Papelera vaciada"

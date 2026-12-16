@@ -102,13 +102,6 @@ apply_theme() {
         -e "s/rounding = [0-9][0-9]*/rounding = ${window_rounding}/" \
         "$hypr"
 
-    sed -i \
-        -e "s/\"spacing\": [0-9][0-9]*/\"spacing\": ${bar_spacing}/" \
-        -e "s/\"margin-top\": [0-9][0-9]*/\"margin-top\": ${bar_margin_top}/" \
-        -e "s/\"margin-left\": [0-9][0-9]*/\"margin-left\": ${bar_margin_side}/" \
-        -e "s/\"margin-right\": [0-9][0-9]*/\"margin-right\": ${bar_margin_side}/" \
-        "$waybar_config"
-
     cat > "$theme_env" <<EOF
 UCONSOLE_THEME=${name}
 UCONSOLE_BG=${bg}
@@ -125,78 +118,8 @@ UCONSOLE_FONT_MONO="${font_mono}"
 UCONSOLE_UI_STYLE=${ui_style}
 EOF
 
-    cat > "$waybar" <<EOF
-* {
-  border: none;
-  font-family: "${font_ui}", "DejaVu Sans Mono", monospace;
-  font-size: 13px;
-  min-height: 0;
-}
-
-window#waybar {
-  background: ${bar_background};
-  color: #${fg};
-  border-bottom: ${bar_border};
-}
-
-tooltip {
-  background: rgba(${panel}, 0.96);
-  border: 1px solid #${accent2};
-  border-radius: ${widget_radius}px;
-  padding: 8px 10px;
-}
-
-tooltip label {
-  color: #${fg};
-}
-
-#workspaces,
-#custom-clock,
-#custom-cpu,
-#custom-gpu,
-#temperature,
-#pulseaudio,
-#bluetooth,
-#custom-battery,
-#tray {
-  background: ${module_background};
-  border: ${module_border};
-  border-radius: ${module_radius};
-  margin: ${module_margin};
-}
-
-#workspaces button {
-  padding: 0 8px;
-  border-radius: ${workspace_radius};
-  color: #${accent1};
-}
-
-#workspaces button.active {
-  background: #${accent1};
-  color: #${bg};
-  border-bottom: ${active_border};
-}
-
-#custom-clock,
-#custom-cpu,
-#custom-gpu,
-#temperature,
-#pulseaudio,
-#bluetooth,
-#custom-battery,
-#tray {
-  padding: 0 ${module_padding}px;
-}
-
-#custom-battery.warning {
-  color: #${warn};
-}
-
-#custom-battery.critical,
-#temperature.critical {
-  color: #${crit};
-}
-EOF
+    # Render the bar with the saved position and the new palette/font.
+    "$HOME/.local/bin/uconsole-bar" render
 
     mkdir -p "$HOME/.config/gtk-3.0"
     cat > "$HOME/.config/gtk-3.0/gtk.css" <<EOF

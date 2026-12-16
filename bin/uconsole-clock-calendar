@@ -6,6 +6,7 @@ import datetime
 import html
 import json
 import locale
+import sys
 
 
 try:
@@ -21,7 +22,8 @@ month = calendar.TextCalendar(firstweekday=calendar.MONDAY).formatmonth(
 print(
     json.dumps(
         {
-            "text": now.strftime("%d %b  %H:%M"),
+            "text": (now.strftime('<span size="large" weight="bold">%d</span>\n<span size="small">%b</span>\n<b>%H\n:\n%M</b>')
+                     if "--vertical" in sys.argv else now.strftime("%d %b  %H:%M")),
             "tooltip": f"<tt><big>{html.escape(month)}</big></tt>",
         },
         ensure_ascii=False,

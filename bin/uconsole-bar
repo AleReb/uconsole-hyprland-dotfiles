@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Persistent Waybar layout and position picker for the uConsole."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+HOME = Path.home()
+BAR = HOME / '.config/waybar'
+STATE = HOME / '.config/uconsole/bar.json'
+POSITIONS = {'left': 'Izquierda · vertical', 'right': 'Derecha · vertical',
+             'top': 'Arriba · horizontal', 'bottom': 'Abajo · horizontal'}
+
+
+def position():
+    try:
+        value = json.loads(STATE.read_text())['position']
+    except (OSError, ValueError, KeyError):
+        value = json.loads((BAR / 'config').read_text()).get('position', 'left')
+    return value if value in POSITIONS else 'left'
+
+
+def palette():
+    values = dict(UCONSOLE_PANEL='26, 27, 38', UCONSOLE_FG='c0caf5',
+                  UCONSOLE_BG='1a1b26', UCONSOLE_ACCENT1='7aa2f7',
+                  UCONSOLE_ACCENT2='bb9af7', UCONSOLE_WARN='e0af68',
+                  UCONSOLE_CRIT='f7768e', UCONSOLE_FONT_UI='JetBrainsMono Nerd Font',
+                  UCONSOLE_UI_STYLE='omarchy')
+    try:
+        for line in (HOME / '.config/uconsole/theme.env').read_text().splitlines():
+            key, sep, value = line.partition('=')
+            if sep and key in values:
+                parts = shlex.split(value)
+                values[key] = ' '.join(parts)
+    except OSError:
+        pass
+    return values
+
+
+def render(value):
+    vertical = value in ('left', 'right')
+    p = palette()
+    pills = p['UCONSOLE_UI_STYLE'] == 'pills'
+    config = json.loads((BAR / 'config').read_text())
+    config.update(position=value, spacing=0)
+    for key in ('width', 'height', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right'):
+        config.pop(key, None)
+    config.update({'width' if vertical else 'height': 42 if vertical else (26 if pills else 24),
+                   'margin': '4px 4px 4px 4px' if pills else '0px'})
+    config['modules-left'] = ['custom/bar-menu', 'hyprland/workspaces']
+    config['modules-center'] = ['custom/clock']
+    config['modules-right'] = ['temperature', 'custom/cpu', 'custom/gpu',
+                               'pulseaudio', 'custom/battery', 'tray']
+    config['custom/bar-menu'] = {
+        'format': '⏻', 'tooltip-format': 'Apagar · Reiniciar · Suspender · Salir al terminal',
+        'on-click': '~/.local/bin/uconsole-power-menu'}
+    config['custom/clock'].update(
+        exec='~/.local/bin/uconsole-clock-calendar' + (' --vertical' if vertical else ''),
+        justify='center', **{'on-click-right': '~/.local/bin/uconsole-bar select'})
+    for name in ('cpu', 'gpu', 'battery'):
+        config[f'custom/{name}'].update(
+            exec=f'~/.local/bin/uconsole-bar-metric {name}' + (' --vertical' if vertical else ''),
+            justify='center')
+    config['temperature'].update(format='\n{temperatureC}°' if vertical else '  {temperatureC}°',
+                                  tooltip=True, justify='center',
+                                  **{'tooltip-format': 'Temperatura del procesador: {temperatureC} °C'})
+    config['pulseaudio'].update(format='{icon}\n{volume}%' if vertical else '{icon}  {volume}%',
+                               justify='center',
+                               **{'format-muted': '󰖁\n—' if vertical else '󰖁  —',
+                                  'format-icons': ['', '', ''],
+                                  'tooltip-format': 'Volumen: {volume}% · Clic para ajustar'})
+    config['tray'].update(spacing=8, **{'icon-size': 14})
+    panel, fg, bg = (p['UCONSOLE_' + key] for key in ('PANEL', 'FG', 'BG'))
+    accent, accent2, warn, crit = (p['UCONSOLE_' + key] for key in ('ACCENT1', 'ACCENT2', 'WARN', 'CRIT'))
+    font = p['UCONSOLE_FONT_UI']
+    group_margin = ('3px 0' if vertical else '0 3px') if pills else '0'
+    group_background = f'rgba({panel}, 0.96)' if pills else 'transparent'
+    group_border = f'1px solid alpha(#{fg}, 0.12)' if pills else 'none'
+    bar_background = 'transparent' if pills else f'rgba({panel}, 0.96)'
+    edge = {'left': 'right', 'right': 'left', 'top': 'bottom', 'bottom': 'top'}[value]
+    bar_border = '' if pills else f'border-{edge}: 1px solid alpha(#{accent2}, 0.35);'
+    group_radius, widget_radius, tooltip_radius, menu_radius = (13, 8, 10, 16) if pills else (0, 0, 0, 0)
+    padding = '4px 1px' if vertical else '0 4px'
+    workspace_padding = '4px 0' if vertical else '0 4px'
+    css = f'''* {{
+  border: none;
+  font-family: "{font}", "DejaVu Sans Mono", monospace;
+  font-size: 12px;
+  min-height: 0;
+  min-width: 0;
+}}
+window#waybar {{ background: {bar_background}; color: #{fg}; {bar_border} }}
+.modules-left, .modules-center, .modules-right {{
+  background: {group_background};
+  border: {group_border};
+  border-radius: {group_radius}px;
+  padding: 2px;
+  margin: {group_margin};
+}}
+tooltip {{
+  background: rgba({panel}, 0.98);
+  color: #{fg};
+  border: 1px solid alpha(#{accent}, 0.35);
+  border-radius: {tooltip_radius}px;
+  padding: 10px;
+}}
+tooltip label {{ color: #{fg}; }}
+#custom-bar-menu {{
+  color: #{accent};
+  font-size: {20 if vertical else 16}px;
+  padding: {'2px 0' if vertical else '0 4px'};
+}}
+#workspaces button {{
+  padding: {workspace_padding};
+  margin: 2px;
+  min-width: {'24px' if vertical else '18px'};
+  border-radius: {widget_radius}px;
+  color: alpha(#{fg}, 0.55);
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+}}
+#workspaces button.active {{
+  color: #{accent};
+  background: alpha(#{accent}, 0.18);
+  font-weight: bold;
+}}
+#workspaces button:hover, #custom-bar-menu:hover, #pulseaudio:hover {{
+  background: alpha(#{accent}, 0.12);
+  border-radius: {widget_radius}px;
+}}
+#custom-clock {{ padding: {'5px 0' if vertical else '0 4px'}; color: #{fg}; }}
+#temperature, #custom-cpu, #custom-gpu, #pulseaudio, #custom-battery, #tray {{
+  padding: {padding};
+  border-radius: {widget_radius}px;
+}}
+#temperature {{ color: #{warn}; }}
+#custom-cpu {{ color: #{accent}; }}
+#custom-gpu {{ color: #{accent2}; }}
+#pulseaudio {{ color: #{fg}; }}
+#custom-battery {{ color: #{fg}; }}
+#custom-battery.warning {{ color: #{warn}; }}
+#custom-battery.critical, #temperature.critical {{ color: #{crit}; }}
+'''
+    menu_css = f'''window {{
+  background-color: rgba({panel}, 0.98); color: #{fg};
+  font-family: "{font}"; font-size: 14px;
+  border: 1px solid alpha(#{accent}, 0.35); border-radius: {menu_radius}px;
+}}
+#outer-box {{ padding: 12px; }}
+#input {{ padding: 12px; margin-bottom: 10px; border-radius: {tooltip_radius}px;
+  background-color: #{bg}; color: #{fg}; border: 1px solid alpha(#{fg}, 0.12); }}
+#entry {{ padding: 14px 12px; border-radius: {tooltip_radius}px; }}
+#entry:selected {{ background-color: alpha(#{accent}, 0.2); color: #{accent}; }}
+'''
+    # Replace each file atomically, so Waybar never reads half-written content.
+    for path, text in ((BAR / 'config', json.dumps(config, ensure_ascii=False, indent=2) + '\n'),
+                       (BAR / 'style.css', css), (BAR / 'menu.css', menu_css),
+                       (STATE, json.dumps({'position': value}) + '\n')):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + '.tmp')
+        temporary.write_text(text)
+        temporary.replace(path)
+
+
+def reload_bar():
+    result = subprocess.run(['pkill', '-USR2', '-x', 'waybar'], check=False)
+    if result.returncode:
+        subprocess.run(['hyprctl', 'dispatch', 'exec',
+                        'env GDK_BACKEND=wayland,x11 QT_QPA_PLATFORM=wayland waybar'], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', nargs='?', default='select', choices=['select', 'set', 'render', 'status'])
+    parser.add_argument('position', nargs='?', choices=POSITIONS)
+    args = parser.parse_args()
+    current = position()
+    if args.action == 'status':
+        print(current)
+        return
+    if args.action == 'select':
+        labels = [label + ('  ✓' if key == current else '') for key, label in POSITIONS.items()]
+        selected = subprocess.run(
+            ['wofi', '--show', 'dmenu', '--prompt', 'Posición de la barra', '--width', '440',
+             '--height', '330', '--style', str(BAR / 'menu.css'), '--cache-file', '/dev/null',
+             '--define', 'hide_scroll=true', '--define', 'insensitive=true'],
+            input='\n'.join(labels), text=True, capture_output=True,
+            env={**os.environ, 'GDK_BACKEND': 'wayland,x11'})
+        if selected.returncode or selected.stdout.strip() not in labels:
+            return
+        current = list(POSITIONS)[labels.index(selected.stdout.strip())]
+    elif args.action == 'set':
+        if args.position is None:
+            parser.error('set requiere left, right, top o bottom')
+        current = args.position
+    render(current)
+    if args.action != 'render':
+        reload_bar()
+
+
+if __name__ == '__main__':
+    main()

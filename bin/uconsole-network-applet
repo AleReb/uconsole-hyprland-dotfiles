@@ -1,0 +1,4 @@
+#!/bin/sh
+# Add signal details to the existing nm-applet hover text.
+export LD_PRELOAD="$HOME/.local/lib/uconsole/wifi-tooltip.so${LD_PRELOAD:+:$LD_PRELOAD}"
+exec /usr/bin/nm-applet --indicator "$@"

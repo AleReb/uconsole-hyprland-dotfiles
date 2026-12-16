@@ -1,0 +1,18 @@
+#!/bin/sh
+
+# Give Hyprland and its NetworkManager agent time to finish starting.
+sleep 20
+hyprctl monitors >/dev/null 2>&1 || exit 0
+
+# Do not interrupt the current connection when UDD is out of range.
+if ! nmcli -t --escape no -f SSID device wifi list ifname wlan0 --rescan yes \
+    | grep -Fxq 'Colaboradores UDD'; then
+    exit 0
+fi
+
+logger -t uconsole-udd 'Hyprland started; connecting to Colaboradores UDD'
+if nmcli --wait 30 connection up 'Colaboradores UDD' ifname wlan0; then
+    logger -t uconsole-udd 'Connected to Colaboradores UDD'
+else
+    logger -t uconsole-udd 'Connection to Colaboradores UDD failed'
+fi

@@ -14,8 +14,10 @@ Applications
   Super + H            This help screen
   HDMI                 Auto-switches on connect/disconnect
   Super + Shift + H    Switch HDMI/DSI by restarting Hyprland
-  Super + Shift + B    Restart top bar
-  Super + Shift + C    CAVA audio bars
+  Super + Shift + B    Restart information bar
+  Super + Ctrl + B     Cambiar posición de la barra (menú)
+  Super + I            Tiempos de apagado de pantalla y suspensión
+  Super + Shift + C    Music visualizer (click arrows to switch)
   Super + Shift + T    Theme picker
   Super + Shift + F    Font picker
   Super + Shift + L    UI style picker
@@ -76,6 +78,11 @@ Hardware
   XF86 media           Play/next/previous
 
 System
+  Super + K            Menú de apagado (también el botón ⏻ de la barra)
+     A                   Apagar           (con el menú abierto)
+     R                   Reiniciar        (con el menú abierto)
+     T                   Salir al terminal (con el menú abierto)
+     Escape / Super + K  Cerrar el menú
   Super + Shift + R    Reload Hyprland
   Super + Shift + E    Exit Hyprland
   Super + Delete       Exit Hyprland
@@ -86,11 +93,52 @@ Notes
   the Wayland session was lost during lock. Re-enable it with:
   systemctl --user enable --now rpi-connect.service
 
+Barra de información
+  Super + Ctrl + B     Abrir el menú de posición
+  Botón ≡ en la barra Abrir el mismo menú
+  Clic derecho reloj  Abrir el mismo menú
+  Super + D           Buscar "Posición de la barra"
+
+  Elige Izquierda, Derecha, Arriba o Abajo y pulsa Enter.
+  La opción marcada con ✓ es la actual. Escape cierra sin cambiar.
+  El reloj y los indicadores se adaptan a la orientación.
+  La posición se conserva al reiniciar y al cambiar de tema.
+
 Help navigation
   Arrows / wheel       Scroll
   PageUp / PageDown    Page scroll
   Home / End           Start / end
   /text                Search
   q                    Close
+
+Administrar accesos de Super + D (Wofi)
+  Los accesos son archivos .desktop. Tu carpeta personal es:
+  @HOME@/.local/share/applications
+
+  Para abrirla: Super+E, pulsa Ctrl+L, pega la ruta y Enter.
+  Abre los archivos .desktop con un editor de texto para modificarlos.
+
+  Agregar: crea mi-programa.desktop con este contenido y ajusta
+  el nombre y la ruta al programa:
+
+  [Desktop Entry]
+  Type=Application
+  Name=Mi programa
+  Exec=/ruta/al/programa
+  Icon=applications-other
+  Terminal=false
+
+  Cambiar nombre: modifica Name=.
+  Cambiar lo que ejecuta: modifica Exec=.
+  Ocultar: agrega NoDisplay=true dentro de [Desktop Entry].
+  Borrar: elimina el archivo .desktop de tu carpeta personal.
+  Esto elimina el acceso, sin desinstalar el programa.
+
+  Los accesos del sistema estan en /usr/share/applications.
+  Para cambiar u ocultar uno, copia su archivo a tu carpeta personal
+  con el mismo nombre de archivo y edita esa copia. Si borras la copia,
+  puede volver a aparecer el acceso original del sistema.
+
+  Cierra y vuelve a abrir Super+D para ver los cambios.
 EOF
 '

@@ -1,0 +1,8 @@
+{
+  "capacity_wh": 24.5,
+  "calibration_log": "cutoff-27c1e2b4-64c5-43bc-93f7-1dae0b5ed477.csv",
+  "typical_runtime_hours": 4.0,
+  "source": "Referencia de uso ajustada por el usuario el 2026-12-02: carga observada de 24,56 Wh, redondeada a 24,5 Wh. No equivale por sí sola a capacidad útil validada.",
+  "unmeasured_interval_minutes": 27.83,
+  "nominal_capacity_not_used": true
+}

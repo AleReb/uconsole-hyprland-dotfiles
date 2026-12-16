@@ -1,0 +1,2 @@
+# Apply the WD SN740 operational power state PS2 (2.20 W) when its controller appears.
+ACTION=="add", SUBSYSTEM=="nvme", KERNEL=="nvme0", ATTR{model}=="WD PC SN740 SDDQMQD-512G-1001", RUN+="/usr/sbin/nvme set-feature /dev/%k --feature-id=2 --value=2"

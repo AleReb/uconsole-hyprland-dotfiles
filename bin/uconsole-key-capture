@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+seconds="${1:-15}"
+
+printf 'Capturando teclas durante %s segundos...\n' "$seconds"
+printf 'Pulsa las teclas que quieres mapear. Salida: keyd key name y estado.\n\n'
+
+exec timeout "${seconds}s" keyd.rvaiya monitor

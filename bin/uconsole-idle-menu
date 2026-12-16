@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Menú para ajustar el apagado de pantalla y la suspensión a RAM (hypridle)."""
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+HOME = Path.home()
+CONF = HOME / '.config/hypr/hypridle.conf'
+STEPS = [1] + list(range(5, 41, 5))  # minutos: 1, 5, 10, ... 40
+
+TEMPLATE = """\
+# Generado por ~/.local/bin/uconsole-idle-menu (Super + I).
+# Atenuar = 1/3 y bloquear = 2/3 del tiempo de apagado de pantalla.
+general {{
+    lock_cmd = ~/.local/bin/uconsole-lock
+    before_sleep_cmd = loginctl lock-session
+    after_sleep_cmd = ~/.local/bin/uconsole-idle resume
+}}
+"""
+
+SCREEN_LISTENERS = """\
+listener {{
+    timeout = {dim}
+    on-timeout = ~/.local/bin/uconsole-idle dim
+    on-resume = ~/.local/bin/uconsole-idle restore
+}}
+
+listener {{
+    timeout = {lock}
+    on-timeout = loginctl lock-session
+}}
+
+listener {{
+    timeout = {screen}
+    on-timeout = hyprctl dispatch dpms off
+    on-resume = hyprctl dispatch dpms on
+}}
+"""
+
+SUSPEND_LISTENER = """\
+listener {{
+    timeout = {suspend}
+    condition_cmd = ~/.local/bin/uconsole-idle can-suspend
+    condition_retry = 30
+    on-timeout = systemd-cat -t uconsole-idle-suspend systemctl --check-inhibitors=yes suspend
+}}
+"""
+
+
+def current():
+    """Lee los tiempos y el estado de cada temporizador."""
+    screen, suspend = 450, 600
+    try:
+        text = CONF.read_text()
+    except OSError:
+        return screen, suspend, True, True
+    screen_disabled = re.search(r'^# screen_disabled_seconds=(\d+)$', text, re.M)
+    suspend_disabled = re.search(r'^# suspend_disabled_seconds=(\d+)$', text, re.M)
+    for block in re.findall(r'listener\s*\{(.*?)\}', text, re.S):
+        match = re.search(r'timeout\s*=\s*(\d+)', block)
+        if not match:
+            continue
+        if 'dpms off' in block:
+            screen = int(match.group(1))
+        elif 'suspend' in block:
+            suspend = int(match.group(1))
+    if screen_disabled:
+        screen = int(screen_disabled.group(1))
+    if suspend_disabled:
+        suspend = int(suspend_disabled.group(1))
+    return screen, suspend, not screen_disabled, not suspend_disabled
+
+
+def write(screen, suspend, screen_enabled=True, suspend_enabled=True):
+    suspend = effective_suspend(screen, suspend, screen_enabled, suspend_enabled)
+    dim = max(20, round(screen / 3))
+    lock = max(dim + 10, round(screen * 2 / 3))
+    if lock >= screen:
+        lock = screen
+    screen_config = (SCREEN_LISTENERS.format(dim=dim, lock=lock, screen=screen)
+                     if screen_enabled else f'# screen_disabled_seconds={screen}\n')
+    suspend_config = (SUSPEND_LISTENER.format(suspend=suspend)
+                      if suspend_enabled else f'# suspend_disabled_seconds={suspend}\n')
+    CONF.write_text('\n'.join((TEMPLATE.format(), screen_config, suspend_config)))
+    subprocess.run(['pkill', '-x', 'hypridle'], check=False)
+    if not screen_enabled:
+        subprocess.run(['hyprctl', 'dispatch', 'dpms', 'on'], check=False,
+                       stdout=subprocess.DEVNULL)
+        subprocess.run([HOME / '.local/bin/uconsole-idle', 'restore'], check=False)
+    subprocess.run(['hyprctl', 'dispatch', 'exec', 'systemd-cat -t uconsole-hypridle hypridle'],
+                   check=False, stdout=subprocess.DEVNULL)
+
+
+def fmt(seconds):
+    minutes, remaining = divmod(seconds, 60)
+    if not remaining:
+        return f'{minutes} min'
+    return f'{minutes} min {remaining} s' if minutes else f'{remaining} s'
+
+
+def effective_suspend(screen, suspend, screen_enabled=True, suspend_enabled=True):
+    if screen_enabled and suspend_enabled and suspend <= screen:
+        return screen + 15
+    return suspend
+
+
+def nearest(seconds):
+    return min(range(len(STEPS)), key=lambda i: abs(STEPS[i] * 60 - seconds))
+
+
+def palette():
+    values = dict(UCONSOLE_FG='c0caf5', UCONSOLE_BG='1a1b26', UCONSOLE_ACCENT1='7aa2f7',
+                  UCONSOLE_ACCENT2='bb9af7', UCONSOLE_FONT_UI='JetBrainsMono Nerd Font')
+    try:
+        for line in (HOME / '.config/uconsole/theme.env').read_text().splitlines():
+            key, sep, value = line.partition('=')
+            if sep and key in values:
+                values[key] = ' '.join(shlex.split(value))
+    except OSError:
+        pass
+    return values
+
+
+class Row:
+    def __init__(self, box, title, seconds, enabled, on_change):
+        self.seconds = seconds
+        header = Gtk.Box(spacing=8)
+        self.toggle = Gtk.CheckButton(label=title)
+        self.toggle.set_active(enabled)
+        self.toggle.get_style_context().add_class('title')
+        self.value = Gtk.Label(label=fmt(seconds), xalign=1)
+        self.value.get_style_context().add_class('value')
+        header.pack_start(self.toggle, True, True, 0)
+        header.pack_end(self.value, False, False, 0)
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, len(STEPS) - 1, 1)
+        self.scale.set_draw_value(False)
+        self.scale.set_round_digits(0)
+        for i, minutes in enumerate(STEPS):
+            self.scale.add_mark(i, Gtk.PositionType.BOTTOM, str(minutes))
+        self.scale.set_value(nearest(seconds))
+        self.scale.connect('value-changed', self.changed, on_change)
+        self.toggle.connect('toggled', self.toggled, on_change)
+        self.update_state()
+        box.pack_start(header, False, False, 0)
+        box.pack_start(self.scale, False, False, 0)
+
+    def index(self):
+        return int(round(self.scale.get_value()))
+
+    def set_index(self, index):
+        if self.index() != index:
+            self.scale.set_value(index)
+
+    def changed(self, _scale, on_change):
+        self.seconds = STEPS[self.index()] * 60
+        self.update_state()
+        on_change(self)
+
+    def enabled(self):
+        return self.toggle.get_active()
+
+    def update_state(self):
+        self.scale.set_sensitive(self.enabled())
+        self.value.set_text(fmt(self.seconds) if self.enabled() else 'Desactivado')
+
+    def toggled(self, _toggle, on_change):
+        self.update_state()
+        on_change(self)
+
+
+class Menu(Gtk.Window):
+    def __init__(self):
+        super().__init__(title='Reposo de pantalla')
+        self.set_wmclass('uconsole-idle-menu', 'uconsole-idle-menu')
+        self.set_default_size(460, -1)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_keep_above(True)
+        self.style()
+
+        screen, suspend, screen_enabled, suspend_enabled = current()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_border_width(18)
+        self.add(box)
+        heading = Gtk.Label(label='Reposo', xalign=0)
+        heading.get_style_context().add_class('heading')
+        box.pack_start(heading, False, False, 0)
+
+        self.screen = Row(box, 'Apagar pantalla', screen, screen_enabled, self.sync)
+        self.suspend = Row(box, 'Suspender a RAM', suspend, suspend_enabled, self.sync)
+        self.hint = Gtk.Label(xalign=0)
+        self.hint.get_style_context().add_class('hint')
+        box.pack_start(self.hint, False, False, 4)
+        self.update_hint()
+
+        buttons = Gtk.Box(spacing=8)
+        cancel = Gtk.Button(label='Cancelar')
+        save = Gtk.Button(label='Guardar')
+        save.get_style_context().add_class('suggested-action')
+        cancel.connect('clicked', lambda *_: self.destroy())
+        save.connect('clicked', self.save)
+        buttons.pack_end(save, False, False, 0)
+        buttons.pack_end(cancel, False, False, 0)
+        box.pack_start(buttons, False, False, 6)
+
+        self.connect('key-press-event', self.key)
+        self.connect('destroy', Gtk.main_quit)
+        save.grab_focus()
+        self.screen.toggle.grab_focus()
+
+    def style(self):
+        p = palette()
+        css = f"""
+        window {{ background-color: #{p['UCONSOLE_BG']}; color: #{p['UCONSOLE_FG']};
+                  font-family: "{p['UCONSOLE_FONT_UI']}"; }}
+        .heading {{ font-size: 15pt; font-weight: bold; color: #{p['UCONSOLE_ACCENT1']}; }}
+        .title {{ font-weight: bold; }}
+        .value {{ color: #{p['UCONSOLE_ACCENT2']}; font-weight: bold; }}
+        .hint {{ font-size: 9pt; opacity: 0.7; }}
+        scale highlight {{ background-color: #{p['UCONSOLE_ACCENT1']}; }}
+        scale mark indicator {{ color: alpha(#{p['UCONSOLE_FG']}, 0.4); }}
+        scale marks {{ font-size: 8pt; }}
+        """
+        provider = Gtk.CssProvider()
+        provider.load_from_data(css.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def sync(self, row):
+        # La suspensión nunca ocurre antes de apagar la pantalla.
+        if not (self.screen.enabled() and self.suspend.enabled()):
+            self.update_hint()
+            return
+        if row is self.screen and self.suspend.index() < self.screen.index():
+            self.suspend.set_index(self.screen.index())
+        elif row is self.suspend and self.screen.index() > self.suspend.index():
+            self.screen.set_index(self.suspend.index())
+        self.update_hint()
+
+    def update_hint(self):
+        if self.suspend.enabled():
+            self.suspend.value.set_text(fmt(effective_suspend(
+                self.screen.seconds, self.suspend.seconds,
+                self.screen.enabled(), self.suspend.enabled())))
+        if not self.screen.enabled():
+            self.hint.set_text('')
+            return
+        screen = self.screen.seconds
+        dim = max(20, round(screen / 3))
+        self.hint.set_text(f'Atenúa a los {fmt(dim)} · bloquea a los '
+                           f'{fmt(max(dim + 10, min(screen, round(screen * 2 / 3))))}  ·  '
+                           '←/→ ajusta, Enter guarda, Esc cierra')
+
+    def key(self, _widget, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.destroy()
+        elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.save()
+
+    def save(self, *_):
+        screen, suspend = self.screen.seconds, self.suspend.seconds
+        suspend = effective_suspend(screen, suspend, self.screen.enabled(),
+                                    self.suspend.enabled())
+        write(screen, suspend, self.screen.enabled(), self.suspend.enabled())
+        screen_text = fmt(screen) if self.screen.enabled() else 'Desactivado'
+        suspend_text = fmt(suspend) if self.suspend.enabled() else 'Desactivada'
+        subprocess.run(['notify-send', '-a', 'Reposo', 'Reposo actualizado',
+                        f'Pantalla: {screen_text} · Suspensión: {suspend_text}'], check=False)
+        self.destroy()
+
+
+def main():
+    if sys.argv[1:] == ['status']:
+        screen, suspend, screen_enabled, suspend_enabled = current()
+        print(f'pantalla={str(screen) + "s" if screen_enabled else "off"} '
+              f'suspension={str(suspend) + "s" if suspend_enabled else "off"}')
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == 'set':
+        write(int(sys.argv[2]) * 60, int(sys.argv[3]) * 60)
+        return
+    Menu().show_all()
+    Gtk.main()
+
+
+if __name__ == '__main__':
+    main()

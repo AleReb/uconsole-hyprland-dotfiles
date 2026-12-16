@@ -1,5 +1,12 @@
 #!/bin/sh
-stats="/sys/devices/platform/axi/1002000000.v3d/gpu_stats"
+# Rex's kernel names the device 1002000000.v3d; the suspend kernel names it 1002000000.gpu.
+stats=""
+for candidate in /sys/bus/platform/drivers/v3d/*/gpu_stats /sys/devices/platform/axi/1002000000.*/gpu_stats; do
+    if [ -r "$candidate" ]; then
+        stats=$candidate
+        break
+    fi
+done
 state="${XDG_CACHE_HOME:-$HOME/.cache}/uconsole/gpu.stat"
 mkdir -p "$(dirname "$state")"
 

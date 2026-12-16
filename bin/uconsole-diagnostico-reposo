@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""Diagnóstico temporal de reposo. Solo estados y contadores, sin audio ni teclas."""
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+
+def read(path):
+    try:
+        return Path(path).read_text().strip() or "?"
+    except OSError:
+        return "?"
+
+
+def output_type(name):
+    if name.startswith("bluez_output"):
+        return "Bluetooth"
+    if name.startswith("alsa_output.usb"):
+        return "USB"
+    if "Speaker" in name:
+        return "parlantes"
+    if "Headphone" in name:
+        return "auriculares"
+    return "otra"
+
+
+def default_output():
+    try:
+        info = subprocess.check_output(["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"],
+                                       text=True, timeout=1, stderr=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        return "?"
+    name = re.search(r'node\.name = "([^"]+)"', info)
+    node = re.search(r'id (\d+),', info)
+    if not name or not node:
+        return "?"
+    return f"{output_type(name[1])}#{node[1]}"
+
+
+def audio():
+    # Mantener la misma conexión permite comparar los contadores de pw-top.
+    previous = {}
+    while True:
+        with subprocess.Popen(["stdbuf", "-oL", "pw-top", "-b"],
+                              stdout=subprocess.PIPE, text=True) as proc:
+            for line in proc.stdout:
+                fields = line.split()
+                if len(fields) < 10 or not fields[1].isdigit():
+                    continue
+                state, node, quantum, rate = fields[:4]
+                err = fields[8]
+                sink = re.search(r'(alsa_output\.|bluez_output\.)\S+', line)
+                if not sink and err == "0":
+                    continue
+                kind = output_type(sink[0]) if sink else "nodo"
+                data = f"{kind}#{node} estado={state} quantum={quantum} Hz={rate} ERR={err}"
+                if previous.get(node) != data:
+                    print("PipeWire", data, flush=True)
+                    previous[node] = data
+        print("pw-top finalizó, reiniciando lectura", flush=True)
+        previous.clear()
+        time.sleep(3)
+
+
+def snapshot():
+    panel = next(Path("/sys/class/drm").glob("card*-DSI-*/enabled"), None)
+    stats = Path("/sys/power/suspend_stats")
+    amp = read("/sys/kernel/debug/asoc/uConsole/uconsole-speaker-amp/dapm/Speaker Amp DRV")
+    pcm = read("/proc/asound/uConsole/pcm0p/sub0/status").splitlines()[0]
+    hw = read("/proc/asound/uConsole/pcm0p/sub0/hw_params")
+    rate = re.search(r"rate: (\d+)", hw)
+    parts = [f"pantalla={read(panel) if panel else '?'}",
+             f"suspensiones={read(stats / 'success')} fallos={read(stats / 'fail')}",
+             f"amplificador={amp.split('  ')[0].split(': ')[-1]}",
+             f"PCM={pcm} Hz={rate[1] if rate else '-'}"]
+    ids = {"feed:0000": "teclado", "2357:0604": "UB500", "0bda:a760": "Realtek"}
+    for dev in sorted(Path("/sys/bus/usb/devices").glob("*-*")):
+        if ":" in dev.name:
+            continue
+        usb_id = read(dev / "idVendor") + ":" + read(dev / "idProduct")
+        if usb_id in ids:
+            parts.append(f"{ids[usb_id]}@{dev.name}={read(dev / 'power/runtime_status')}")
+    return " ".join(parts)
+
+
+def main():
+    threading.Thread(target=audio, daemon=True).start()
+    previous = previous_full = None
+    last = last_log = 0
+    while True:
+        status = snapshot()
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        if status != previous or now - last >= 4:
+            current = status + " salida=" + default_output()
+            if current != previous_full or now - last_log >= 30:
+                print(current, flush=True)
+                previous_full = current
+                last_log = now
+            previous = status
+            last = now
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

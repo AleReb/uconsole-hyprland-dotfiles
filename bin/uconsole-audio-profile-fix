@@ -1,0 +1,43 @@
+#!/bin/sh
+
+log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/uconsole"
+log_file="$log_dir/audio-profile.log"
+mkdir -p "$log_dir" 2>/dev/null || true
+
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sink_info=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null) || {
+    sleep 1
+    continue
+  }
+
+  device_id=$(printf '%s\n' "$sink_info" | awk -F'"' '/device.id =/ { print $2; exit }')
+  profile=$(printf '%s\n' "$sink_info" | awk -F'"' '/device.profile.name =/ { print $2; exit }')
+
+  if [ -n "$device_id" ]; then
+    case "$profile" in
+      stereo-fallback|"HiFi: "*) ;;
+      *)
+        wpctl set-profile "$device_id" 1 >/dev/null 2>&1 || true
+        sleep 1
+        ;;
+    esac
+
+    current=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+    case "$current" in
+      "Volume: 1.00"|*"MUTED"*)
+        wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+        wpctl set-volume @DEFAULT_AUDIO_SINK@ 60% >/dev/null 2>&1 || true
+        ;;
+    esac
+
+    final=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk -F'"' '/device.profile.name =/ { print $2; exit }')
+    volume=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+    printf '%s device=%s profile=%s volume=%s\n' "$(date '+%F %T')" "$device_id" "${final:-unknown}" "$volume" >>"$log_file" 2>/dev/null || true
+    exit 0
+  fi
+
+  sleep 1
+done
+
+printf '%s failed: no default audio sink\n' "$(date '+%F %T')" >>"$log_file" 2>/dev/null || true
+exit 0

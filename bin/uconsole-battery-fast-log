@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Lecturas de batería a 1 Hz, persistidas para estudiar cortes de alimentación."""
+import csv
+from datetime import datetime
+import os
+from pathlib import Path
+import time
+
+base = Path('/sys/class/power_supply/axp20x-battery')
+folder = Path.home() / '.local/state/uconsole-battery'
+folder.mkdir(parents=True, exist_ok=True)
+boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+path = folder / f'fast-{datetime.now():%Y%m%d-%H%M%S}-{boot[:8]}.csv'
+fields = ['capacity', 'status', 'voltage_now', 'current_now', 'power_now', 'health']
+with path.open('w', buffering=1) as handle:
+    writer = csv.writer(handle)
+    writer.writerow(['time', 'monotonic_s', 'boot_id'] + fields)
+    handle.flush()
+    os.fsync(handle.fileno())
+    while True:
+        started = time.monotonic()
+        values = []
+        for name in fields:
+            try:
+                values.append((base / name).read_text().strip())
+            except OSError as error:
+                values.append(f'ERROR:{error.errno}')
+        writer.writerow([datetime.now().astimezone().isoformat(), f'{started:.3f}', boot] + values)
+        handle.flush()
+        os.fsync(handle.fileno())
+        time.sleep(max(0.05, 1 - (time.monotonic() - started)))

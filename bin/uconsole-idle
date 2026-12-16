@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""Manage brightness and sleep transitions for Hypridle."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import dbus
+
+
+dimmed = Path(os.environ["XDG_RUNTIME_DIR"]) / "uconsole-idle-dimmed"
+
+
+def restore_brightness():
+    if dimmed.exists():
+        subprocess.run(["brightnessctl", "-r"], check=True)
+        dimmed.unlink(missing_ok=True)
+
+
+def rearm_timers():
+    # Releasing the last inhibitor rebuilds Hypridle's timers if they fired.
+    bus = dbus.SessionBus()
+    owner = bus.get_name_owner("org.freedesktop.ScreenSaver")
+    screensaver = dbus.Interface(
+        bus.get_object(owner, "/org/freedesktop/ScreenSaver"),
+        "org.freedesktop.ScreenSaver",
+    )
+    cookie = screensaver.Inhibit("uconsole-idle", "Reiniciar temporizadores al despertar")
+    screensaver.UnInhibit(cookie)
+
+
+def can_suspend():
+    manager = dbus.SystemBus().get_object("org.freedesktop.login1", "/org/freedesktop/login1")
+    properties = dbus.Interface(manager, "org.freedesktop.DBus.Properties")
+    blocked = properties.Get("org.freedesktop.login1.Manager", "BlockInhibited")
+    return "sleep" not in blocked.split(":")
+
+
+match sys.argv[1:]:
+    case ["dim"]:
+        if not dimmed.exists():
+            subprocess.run(["brightnessctl", "-s", "set", "10%"], check=True)
+            dimmed.touch()
+    case ["restore"]:
+        restore_brightness()
+    case ["resume"]:
+        subprocess.run(["hyprctl", "dispatch", "dpms", "on"], check=False)
+        try:
+            restore_brightness()
+        finally:
+            rearm_timers()
+    case ["can-suspend"]:
+        sys.exit(0 if can_suspend() else 1)
+    case _:
+        sys.exit("Uso: uconsole-idle dim|restore|resume|can-suspend")

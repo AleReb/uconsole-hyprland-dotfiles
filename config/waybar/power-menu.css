@@ -1,0 +1,7 @@
+/* Ajustes del menú de apagado (Super+K); se añaden sobre menu.css del tema. */
+
+window { border-radius: 10px; }
+#outer-box { padding: 10px; }
+#input { min-height: 0; padding: 0; margin: 0; border: none; font-size: 0; }
+#entry { padding: 12px 14px; margin: 2px 0; border-radius: 8px; }
+#text { font-size: 15px; }

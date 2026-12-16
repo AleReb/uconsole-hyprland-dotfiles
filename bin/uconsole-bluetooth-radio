@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    echo "Uso: $0 {usb6|ub500|off|estado}" >&2
+    exit 2
+}
+
+[ "$#" -eq 1 ] || usage
+case "$1" in
+    usb6|ub500|off|estado) mode=$1 ;;
+    *) usage ;;
+esac
+
+find_hci() {
+    wanted=$1
+    for hci_path in /sys/class/bluetooth/hci*; do
+        [ -e "$hci_path" ] || continue
+        usb_device="$hci_path/device/.."
+        [ -r "$usb_device/idVendor" ] || continue
+        [ -r "$usb_device/idProduct" ] || continue
+        vendor=$(cat "$usb_device/idVendor")
+        product=$(cat "$usb_device/idProduct")
+        if [ "$vendor:$product" = "$wanted" ]; then
+            printf '%s\n' "${hci_path##*/}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+usb_hci=$(find_hci 2357:0604) || {
+    echo "No se encontró el TP-Link UB500." >&2
+    exit 1
+}
+realtek_hci=$(find_hci 0bda:a760) || {
+    echo "No se encontró el Realtek Bluetooth 6.0." >&2
+    exit 1
+}
+
+show_status() {
+    for entry in "TP-Link UB500:$usb_hci" "Realtek Bluetooth 6.0:$realtek_hci"; do
+        label=${entry%:*}
+        hci=${entry#*:}
+        state=$(busctl --system get-property org.bluez "/org/bluez/$hci" org.bluez.Adapter1 Powered 2>/dev/null || true)
+        case "$state" in
+            'b true') state=encendido ;;
+            'b false') state=apagado ;;
+            *) state=desconocido ;;
+        esac
+        printf '%s (%s): %s\n' "$label" "$hci" "$state"
+    done
+    echo "MediaTek: oculto por regla udev; Wi-Fi disponible."
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec pkexec "$0" "$mode"
+fi
+
+if [ "$mode" = estado ]; then
+    show_status
+    exit 0
+fi
+
+set_power() {
+    busctl --system set-property org.bluez "/org/bluez/$1" org.bluez.Adapter1 Powered b "$2"
+}
+
+case "$mode" in
+    usb6)
+        set_power "$usb_hci" false
+        target_hci=$realtek_hci
+        ;;
+    ub500)
+        set_power "$realtek_hci" false
+        target_hci=$usb_hci
+        ;;
+    off)
+        set_power "$usb_hci" false
+        set_power "$realtek_hci" false
+        show_status
+        exit 0
+        ;;
+esac
+
+# Blueman can leave a controller soft-blocked; rfkill unblocks it first.
+for rfkill_path in /sys/class/rfkill/rfkill*; do
+    [ -e "$rfkill_path" ] || continue
+    [ "$(readlink -f "$rfkill_path/device")" = "$(readlink -f "/sys/class/bluetooth/$target_hci")" ] || continue
+    if [ "$(cat "$rfkill_path/soft")" = 1 ]; then
+        rfkill unblock "${rfkill_path##*rfkill}"
+    fi
+done
+
+set_power "$target_hci" true
+if [ "$mode" = usb6 ]; then
+    set_power "$usb_hci" false
+else
+    set_power "$realtek_hci" false
+fi
+show_status

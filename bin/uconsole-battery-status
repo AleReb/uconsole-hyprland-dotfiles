@@ -1,225 +1,465 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"""Batería: sensores, integración de Wh, curva empírica y aviso en un solo proceso."""
+import csv
+import fcntl
+import json
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
 
-battery=/sys/class/power_supply/axp20x-battery
-# Promedio útil de los ciclos completos del 2026-07-22 y 2026-07-27.
-calibrated_full_uwh=30171892
-calibrated_empty_pct=1
+BAT = Path('/sys/class/power_supply/axp20x-battery')
+ROOT = Path(os.environ.get('XDG_STATE_HOME', str(Path.home()/'.local/state'))) / 'uconsole-battery'
 
-read_value() {
-    if [ -r "$battery/$1" ]; then
-        IFS= read -r value < "$battery/$1"
-        printf '%s\n' "$value"
-    else
-        printf '%s\n' "$2"
-    fi
-}
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
 
-capacity=$(read_value capacity 0)
-status=$(read_value status Unknown)
-voltage_uv=$(read_value voltage_now 0)
-current_ua=$(read_value current_now 0)
-power_uw=$(read_value power_now 0)
-energy_now_uwh=$(read_value energy_now 0)
-energy_full_uwh=$(read_value energy_full 0)
+def number(path):
+    try:
+        return int(read(path))
+    except (ValueError, TypeError):
+        return None
 
-case "$capacity" in
-    ''|*[!0-9]*) capacity=0 ;;
-esac
-sensor_capacity=$capacity
-case "$voltage_uv" in
-    ''|*[!0-9-]*) voltage_uv=0 ;;
-esac
-case "$current_ua" in
-    ''|*[!0-9-]*) current_ua=0 ;;
-esac
-case "$power_uw" in
-    ''|*[!0-9-]*) power_uw=0 ;;
-esac
-case "$energy_now_uwh" in
-    ''|*[!0-9-]*) energy_now_uwh=0 ;;
-esac
-case "$energy_full_uwh" in
-    ''|*[!0-9-]*) energy_full_uwh=0 ;;
-esac
+def load(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
 
-absolute_current_ua=$current_ua
-[ "$absolute_current_ua" -lt 0 ] && absolute_current_ua=$((0 - absolute_current_ua))
+def save(path, data):
+    temp = path.with_suffix('.tmp')
+    with temp.open('w') as handle:
+        handle.write(json.dumps(data, ensure_ascii=False))
+        handle.flush()
+        os.fsync(handle.fileno())
+    temp.replace(path)
 
-# El AXP puede conservar "Charging" y publicar un porcentaje incorrecto
-# después de apagar el LED. Cerca de 4,2 V y con 0,1 A o menos, la batería
-# ya está en mantenimiento.
-if [ "$status" = Charging ] &&
-   [ "$voltage_uv" -ge 4180000 ] &&
-   [ "$absolute_current_ua" -le 100000 ]; then
-    status=Full
-fi
+def duration(minutes):
+    h, m = divmod(max(0,int(minutes)),60)
+    return f'{h}h{m:02d}'
 
-[ "$power_uw" -lt 0 ] && power_uw=$((0 - power_uw))
+def history(boot):
+    rows=[]
+    for path in sorted(ROOT.glob('sensors-*.csv')):
+        with path.open() as f:
+            for r in csv.DictReader(f):
+                try:
+                    if r['boot_id']==boot:
+                        rows.append((int(r['epoch']),r['status'],int(r['voltage_uv']),int(r['current_ua'])))
+                except (ValueError,TypeError,KeyError):
+                    continue
+    return sorted(rows)
 
-# El contador del AXP y la integración entre reinicios pueden desviarse.
-# Estimamos el porcentaje solo con voltaje. La curva viene de las descargas
-# completas del 2026-07-22 y 2026-07-27 (30,24 y 30,10 Wh).
-state_root=${XDG_STATE_HOME:-"$HOME/.local/state"}
-estimate_dir="$state_root/uconsole-battery"
-voltage_state="$estimate_dir/voltage-estimate.state"
-now_epoch=$(date +%s)
-previous_epoch=0
-previous_status=Unknown
-previous_voltage_uv=0
-state_valid=0
+def integrate(rows):
+    """Sólo el último tramo de descarga observado; no supone carga llena."""
+    if not rows or rows[-1][1]!='Discharging':
+        return 0.0,0.0,0
+    start=len(rows)-1
+    while start>0 and rows[start-1][1]=='Discharging':
+        start-=1
+    used=seconds=0.0;gaps=0
+    for a,b in zip(rows[start:],rows[start+1:]):
+        dt=b[0]-a[0]
+        if 0<=dt<=180 and a[3]<=0 and b[3]<=0:
+            used+=(-a[2]*a[3]-b[2]*b[3])/2e12*dt/3600
+            seconds+=dt
+        elif dt>180:
+            gaps+=1
+    return used,seconds/60,gaps
 
-if [ -r "$voltage_state" ]; then
-    if IFS=' ' read -r previous_epoch previous_status previous_voltage_uv \
-        < "$voltage_state"; then
-        state_valid=1
-    fi
-fi
+def finish_learning(learning, reason):
+    points=learning.get('points',[])
+    if len(points)<10 or min(p[1] for p in points)>3.50:
+        return
+    refpath=ROOT/'discharge-voltage-reference.json'
+    reference=load(refpath)
+    total=points[-1][3]
+    if reference.get('pack_id')!='2x21700-6500' or total<=0:
+        return
+    data={**reference,'source':reason,
+          'usable_wh':total,
+          'points':[[p[1],p[2],max(0,total-p[3])] for p in points],
+          'observed_voltage_min':min(p[1] for p in points),
+          'observed_voltage_max':max(p[1] for p in points),
+          'cutoff_axp_pct':None}
+    save(ROOT/'curve-before-auto-update.json',reference)
+    save(refpath,data)
+    save(ROOT/('cycle-end-'+learning['boot']+'.json'),
+         {'reason':reason,'last_sample_epoch':points[-1][0],
+          'last_voltage_v':points[-1][1],'recorded_wh':total})
 
-case "$previous_epoch" in
-    ''|*[!0-9]*) previous_epoch=0; state_valid=0 ;;
-esac
-case "$previous_voltage_uv" in
-    ''|*[!0-9]*) previous_voltage_uv=0; state_valid=0 ;;
-esac
 
-smoothed_voltage_uv=$voltage_uv
-if [ "$state_valid" -eq 1 ] && [ "$status" = "$previous_status" ]; then
-    elapsed=$((now_epoch - previous_epoch))
-    if [ "$elapsed" -gt 0 ] && [ "$elapsed" -le 300 ]; then
-        # Suavizado corto para que un cambio momentáneo de carga no haga
-        # saltar el porcentaje. Solo se conservan muestras de voltaje.
-        smoothed_voltage_uv=$(((previous_voltage_uv * 3 + voltage_uv) / 4))
-    fi
-fi
+def learn_curve(state, boot, status, v, i, now):
+    """Recuperar ciclos tras un corte; no confundir reinicio con batería agotada."""
+    path=ROOT/'curve-learning.json'
+    learning=load(path)
+    if learning and learning.get('boot')!=boot and not learning.get('closed'):
+        finish_learning(learning,
+            'Ciclo interrumpido por apagado o reinicio: energía hasta última muestra, causa del corte sin confirmar')
+        learning['closed']=True
+        save(path,learning)
+    if status=='Discharging' and v is not None and i is not None and i<0:
+        if learning.get('boot')!=boot or learning.get('closed'):
+            learning={'boot':boot,'points':[],'closed':False}
+        points=learning['points']
+        if not points or now-points[-1][0]>=30:
+            points.append([now,v/1e6,i/1e6,state['used_wh']])
+            save(path,learning)
+    elif status in ('Charging','Full') and learning.get('boot')==boot and not learning.get('closed'):
+        finish_learning(learning,'Descarga observada hasta conexión del cargador; curva provisional')
+        learning['closed']=True
+        save(path,learning)
 
-voltage_capacity() {
-    voltage_value=$1
-    if [ "$voltage_value" -ge 4050000 ]; then
-        printf '100\n'
-    elif [ "$voltage_value" -ge 4000000 ]; then
-        printf '%s\n' $((96 + (voltage_value - 4000000) * 4 / 50000))
-    elif [ "$voltage_value" -ge 3950000 ]; then
-        printf '%s\n' $((85 + (voltage_value - 3950000) * 11 / 50000))
-    elif [ "$voltage_value" -ge 3900000 ]; then
-        printf '%s\n' $((75 + (voltage_value - 3900000) * 10 / 50000))
-    elif [ "$voltage_value" -ge 3850000 ]; then
-        printf '%s\n' $((59 + (voltage_value - 3850000) * 16 / 50000))
-    elif [ "$voltage_value" -ge 3800000 ]; then
-        printf '%s\n' $((54 + (voltage_value - 3800000) * 5 / 50000))
-    elif [ "$voltage_value" -ge 3750000 ]; then
-        printf '%s\n' $((48 + (voltage_value - 3750000) * 6 / 50000))
-    elif [ "$voltage_value" -ge 3700000 ]; then
-        printf '%s\n' $((42 + (voltage_value - 3700000) * 6 / 50000))
-    elif [ "$voltage_value" -ge 3650000 ]; then
-        printf '%s\n' $((32 + (voltage_value - 3650000) * 10 / 50000))
-    elif [ "$voltage_value" -ge 3600000 ]; then
-        printf '%s\n' $((26 + (voltage_value - 3600000) * 6 / 50000))
-    elif [ "$voltage_value" -ge 3550000 ]; then
-        printf '%s\n' $((24 + (voltage_value - 3550000) * 2 / 50000))
-    elif [ "$voltage_value" -ge 3500000 ]; then
-        printf '%s\n' $((20 + (voltage_value - 3500000) * 4 / 50000))
-    elif [ "$voltage_value" -ge 3450000 ]; then
-        printf '%s\n' $((15 + (voltage_value - 3450000) * 5 / 50000))
-    elif [ "$voltage_value" -ge 3400000 ]; then
-        printf '%s\n' $((10 + (voltage_value - 3400000) * 5 / 50000))
-    elif [ "$voltage_value" -ge 3350000 ]; then
-        printf '%s\n' $((5 + (voltage_value - 3350000) * 5 / 50000))
-    elif [ "$voltage_value" -ge 3300000 ]; then
-        printf '%s\n' $((2 + (voltage_value - 3300000) * 3 / 50000))
-    else
-        printf '%s\n' "$calibrated_empty_pct"
-    fi
-}
 
-capacity=$(voltage_capacity "$smoothed_voltage_uv")
-if [ "$status" = Charging ] && [ "$capacity" -ge 100 ]; then
-    # No declarar 100 % mientras todavía entra corriente.
-    capacity=99
-elif [ "$status" = Full ]; then
-    capacity=100
-fi
+def used_on_calibration_curve(v, i):
+    """Wh entregados a voltaje y corriente similares durante la descarga de referencia."""
+    ref = load(ROOT/'standard-energy-reference.json')
+    log = ref.get('calibration_log')
+    budget = ref.get('capacity_wh')
+    if not log or not isinstance(budget, (int, float)) or budget <= 0 or i >= 0:
+        return None
+    matches = []
+    previous_time = None
+    try:
+        with (ROOT/log).open() as handle:
+            for row in csv.DictReader(handle):
+                if (row['valid'], row['online'], row['status']) != ('True', '0', 'Discharging'):
+                    if previous_time is not None:
+                        break  # El contador de la prueba se reinició tras perder el sensor.
+                    continue
+                t = float(row['epoch'])
+                if previous_time is not None and not 0 <= t - previous_time <= 180:
+                    break
+                previous_time = t
+                if abs(int(row['voltage_uv']) - v) <= 25000 and abs(int(row['current_ua']) - i) <= 250000:
+                    matches.append(float(row['used_wh']))
+    except (OSError, KeyError, ValueError, TypeError, csv.Error):
+        return None
+    # Exigir varias lecturas y una dispersión máxima de cinco puntos de batería.
+    if len(matches) < 5 or max(matches) - min(matches) > 0.05 * budget:
+        return None
+    return statistics.median(matches)
 
-energy_full_uwh=$calibrated_full_uwh
-energy_now_uwh=$((energy_full_uwh * capacity / 100))
-[ "$capacity" -lt "$calibrated_empty_pct" ] && capacity=$calibrated_empty_pct
-[ "$capacity" -gt 100 ] && capacity=100
+def projection(v,i,status,state,boot):
+    if status!='Discharging' or v is None or i is None or i>=0:
+        return None
+    # Capacidad entregada observada; no los 46,8 Wh de la etiqueta o del AXP.
+    reference=load(ROOT/'standard-energy-reference.json')
+    budget=reference.get('capacity_wh')
+    anchored=state.get('energy_anchor',False)
+    if isinstance(budget,(int,float)) and budget>0 and anchored and not state.get('gaps'):
+        powers=state.get('discharge_power',[])
+        watts=statistics.mean(p[1] for p in powers) if powers else -v*i/1e12
+        if watts>=0.2:
+            if 'unplugged_origin_wh' in state:
+                consumed=state['unplugged_origin_wh']+state['unplugged_totals'][1]
+            else:
+                consumed=state.get('estimated_prior_wh',0)+state['used_wh']
+            remaining=max(0,budget-consumed)
+            return round(100*remaining/budget),max(0,round(remaining/watts*60/5)*5),remaining
+    return None  # Sin referencia inicial fiable, mostrar sólo sensores.
 
-mkdir -p "$estimate_dir"
-voltage_tmp="$voltage_state.$$"
-if printf '%s %s %s\n' "$now_epoch" "$status" "$smoothed_voltage_uv" \
-    > "$voltage_tmp"; then
-    mv -f "$voltage_tmp" "$voltage_state"
-fi
 
-voltage_mv=$(((voltage_uv + 500) / 1000))
-voltage=$(printf '%d.%03d' $((voltage_mv / 1000)) $((voltage_mv % 1000)))
-power_centiwatts=$(((power_uw + 5000) / 10000))
-power=$(printf '%d.%02d' $((power_centiwatts / 100)) $((power_centiwatts % 100)))
+def notify(state,online,status,estimate,mono):
+    if online==1:
+        state['notified']=False;state.pop('low_since',None)
+    elif online==0 and status=='Discharging' and estimate is not None and estimate[0]<=20:
+        state.setdefault('low_since',mono)
+        if not state.get('notified') and mono-state['low_since']>=20:
+            try:
+                r=subprocess.run(['notify-send','--app-name=Batería','--urgency=critical',
+                    '--icon=battery-caution','Batería baja: conecte el cargador',
+                    f'Reserva observada estimada: {estimate[0]} %.'],timeout=3,
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                if r.returncode==0:state['notified']=True
+            except (OSError,subprocess.TimeoutExpired):pass
+    else:state.pop('low_since',None)
 
-case "$status" in
-    Charging)
-        state=Cargando
-        short=CHG
-        css_class=charging
-        ;;
-    Discharging)
-        state=Descargando
-        short=BAT
-        css_class=discharging
-        ;;
-    Full)
-        state='Carga completa'
-        short=FULL
-        css_class=full
-        ;;
-    'Not charging')
-        state='Conectada, sin cargar'
-        short=BAT
-        css_class=not-charging
-        ;;
-    *)
-        state="$status"
-        short=BAT
-        css_class=unknown
-        ;;
-esac
+def charge_progress(state, boot, v, i, status, now):
+    if v is None or i is None or status is None:
+        return None
+    if 'charge_wh' not in state:
+        state.update(charge_wh=0.0,charge_minutes=0.0,charge_gaps=0,charge_power=[])
+    dt=now-state.get('epoch',now)
+    if state.get('online')==1 and not state.get('sensor_interrupted'):
+        if 0<=dt<=180:
+            state['charge_wh']=max(0,state['charge_wh']+(state['v']*state['i']+v*i)/2e12*dt/3600)
+            state['charge_minutes']+=dt/60
+        else:state['charge_gaps']+=1
+    if status!='Charging' or i<0:
+        return None
+    power=state['charge_power']
+    power[:]=[r for r in power if 0<=now-r[0]<=300]
+    power.append([now,v*i/1e12])
+    watts=statistics.mean(r[1] for r in power)
+    ref=load(ROOT/'standard-energy-reference.json')
+    budget=ref.get('capacity_wh')
+    if not isinstance(budget,(float,int)) or budget<=0:return None
+    remaining=max(0,budget-state['charge_wh'])
+    # Ceci est une projection de remise d'énergie, pas le pourcentage électrochimique.
+    minutes=round(remaining/watts*60/5)*5 if watts>=0.5 else None
+    return remaining,watts,minutes
 
-if [ "$capacity" -le 10 ]; then
-    css_class=critical
-elif [ "$capacity" -le 20 ]; then
-    css_class=warning
-fi
 
-format_compact_time() {
-    total=$1
-    printf '%d:%02d' $((total / 60)) $((total % 60))
-}
+def recover_charge(boot):
+    path=ROOT/f'cutoff-{boot}.csv'
+    energy=minutes=0.0;gaps=0;previous=None;started=False
+    try:
+        with path.open() as handle:
+            for r in csv.DictReader(handle):
+                try:
+                    if r['online']=='0':
+                        energy=minutes=0.0;gaps=0;previous=None;started=False
+                        continue
+                    if r['valid']!='True' or r['online']!='1':
+                        previous=None;gaps+=1
+                        continue
+                    t=float(r['epoch']);v=int(r['voltage_uv']);i=int(r['current_ua'])
+                    if not started:started=True
+                    if previous is not None:
+                        dt=t-previous[0]
+                        if 0<=dt<=180:
+                            energy=max(0,energy+(previous[1]*previous[2]+v*i)/2e12*dt/3600)
+                            minutes+=dt/60
+                        else:gaps+=1
+                    previous=(t,v,i)
+                except (ValueError,KeyError):continue
+    except OSError:pass
+    return energy,minutes,gaps
 
-time_compact=
-if [ "$power_uw" -ge 50000 ]; then
-    case "$status" in
-        Discharging)
-            if [ "$energy_now_uwh" -le 0 ] && [ "$energy_full_uwh" -gt 0 ]; then
-                energy_now_uwh=$((energy_full_uwh * capacity / 100))
-            fi
-            if [ "$energy_now_uwh" -gt 0 ]; then
-                minutes=$(((energy_now_uwh * 60 + power_uw / 2) / power_uw))
-                time_compact=$(format_compact_time "$minutes")
-            fi
-            ;;
-        Charging)
-            remaining=$((energy_full_uwh - energy_now_uwh))
-            if [ "$remaining" -gt 0 ]; then
-                minutes=$(((remaining * 60 + power_uw / 2) / power_uw))
-                time_compact=$(format_compact_time "$minutes")
-            fi
-            ;;
-    esac
-fi
 
-bar_text="$short $capacity"
-[ -n "$time_compact" ] || time_compact='--'
+def discharge_interval(previous, current):
+    if previous is None or current is None:
+        return 0.0, 0.0
+    elapsed = current[0] - previous[0]
+    if not 0 < elapsed <= 180:
+        return 0.0, 0.0
+    return elapsed / 60, (previous[1] + current[1]) / 2 * elapsed / 3600
 
-printf '{"text":"%s","tooltip":"Estado: %s\\nVoltaje: %s V\\nFlujo de batería: %s W\\nTiempo estimado: %s\\nSensor AXP: %s%%","class":"%s"}\n' \
-    "$bar_text" "$state" "$voltage" "$power" "$time_compact" \
-    "$sensor_capacity" "$css_class"
+
+def recover_unplugged_totals(skip_current_charge=False):
+    """Sumar la descarga desde la última conexión registrada, incluso entre arranques."""
+    minutes = energy = 0.0
+    first_reading = None
+    logs = sorted(ROOT.glob('cutoff-*.csv'), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in logs:
+        with path.open() as handle:
+            rows = list(csv.DictReader(handle))
+        following = None
+        for row in reversed(rows):
+            if row['online'] == '1':
+                if skip_current_charge:
+                    continue
+                return (minutes, energy), first_reading
+            if row['online'] == '0':
+                skip_current_charge = False
+            sample = None
+            if row['online'] == '0' and row['valid'] == 'True' and row['status'] == 'Discharging':
+                v, i = int(row['voltage_uv']), int(row['current_ua'])
+                sample = (float(row['epoch']), max(0, -v * i / 1e12))
+                first_reading = (v, i)
+            elapsed, used = discharge_interval(sample, following)
+            minutes += elapsed
+            energy += used
+            following = sample
+    return (minutes, energy), first_reading
+
+
+def main():
+    ROOT.mkdir(parents=True,exist_ok=True)
+    with (ROOT/'indicator.lock').open('w') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        boot=read(Path('/proc/sys/kernel/random/boot_id'))
+        v=number(BAT/'voltage_now');i=number(BAT/'current_now');status=read(BAT/'status')
+        online=number(Path('/sys/class/power_supply/axp22x-ac/online'))
+        state=load(ROOT/'indicator-direct.json');now=time.time();mono=time.monotonic()
+        valid=v is not None and i is not None and status is not None
+        totals = state.get('unplugged_totals')
+        origin = state.get('unplugged_origin_wh')
+        origin_checked = state.get('unplugged_origin_checked', False)
+        last_charge = state.get('last_charge')
+        last_discharge = state.get('last_discharge')
+        discharge_history_checked = state.get('discharge_history_checked', False)
+        previous_online = state.get('online')
+        if totals is None:
+            totals, _ = recover_unplugged_totals()
+        elif (state.get('boot') == boot and state.get('online') == online == 0
+              and valid and status == state.get('status') == 'Discharging'
+              and not state.get('sensor_interrupted')):
+            elapsed, used = discharge_interval(
+                (state['epoch'], max(0, -state['v'] * state['i'] / 1e12)),
+                (now, max(0, -v * i / 1e12)))
+            totals = (totals[0] + elapsed, totals[1] + used)
+        if online == 1:
+            if previous_online != 1 and totals[0] > 0:
+                last_discharge = totals
+            elif last_discharge is None and not discharge_history_checked:
+                recorded, _ = recover_unplugged_totals(skip_current_charge=True)
+                if recorded[0] > 0:
+                    last_discharge = recorded
+                discharge_history_checked = True
+            totals = (0.0, 0.0)
+            origin = None
+            origin_checked = False
+        elif online == 0 and previous_online == 1 and state.get('charge_minutes', 0) > 0:
+            last_charge = (state['charge_minutes'], state['charge_wh'], state['charge_gaps'])
+        rows=None
+        first_discharge=None
+        if state.get('boot')!=boot:
+            ongoing_charge = {}
+            if online == previous_online == 1 and 'charge_wh' in state:
+                ongoing_charge = {key: state[key] for key in ('charge_wh','charge_minutes','charge_gaps')}
+                ongoing_charge['charge_gaps'] += 1
+                ongoing_charge['charge_power'] = []
+            rows=history(boot)
+            used,minutes,gaps=integrate(rows)
+            state={'boot':boot,'used_wh':used,'minutes':minutes,'gaps':gaps,**ongoing_charge}
+            if rows:
+                t,s,pv,pi=rows[-1];state.update(epoch=t,status=s,v=pv,i=pi)
+        state['unplugged_totals'] = totals
+        state.update(last_charge=last_charge, last_discharge=last_discharge,
+                     discharge_history_checked=discharge_history_checked)
+        if state.get('schema')!=4:
+            if rows is None:
+                rows=history(boot)
+            if rows and all(row[1]=='Discharging' for row in rows) and state.get('online',0)==0:
+                first_discharge=(rows[0][2],rows[0][3],0.0)
+                state['energy_anchor']=False
+            if online==1 and state.get('schema')!=3 and 'charge_wh' not in state:
+                e,m,g=recover_charge(boot)
+                state.update(charge_wh=e,charge_minutes=m,charge_gaps=g,charge_power=[])
+                # La recuperación ya incluye la última muestra del registro.
+            state['schema']=4
+        was_online=state.get('online')
+        if online==0 and was_online==1:
+            for key in ('estimated_prior_wh','curve_checked_at'):
+                state.pop(key,None)
+            first_discharge=None
+            state.update(used_wh=0.0,minutes=0.0,gaps=0,
+                         discharge_power=[],energy_anchor=state.get('v',0)>=4180000 and state.get('status') in ('Charging','Full'))
+            if state['energy_anchor']:
+                origin = 0.0
+        charging=charge_progress(state,boot,v,i,status,now) if online==1 else None
+
+        if online==0 and was_online==1:
+            for key in ('charge_wh','charge_minutes','charge_gaps','charge_power'):
+                state.pop(key,None)
+        dt=now-state.get('epoch',now)
+        if valid and online==was_online==0 and not state.get('sensor_interrupted') and status==state.get('status')=='Discharging' and i<=0 and state.get('i',1)<=0:
+            if 0<=dt<=180:
+                state['used_wh']+=(-state['v']*state['i']-v*i)/2e12*dt/3600
+                state['minutes']+=dt/60
+            else:state['gaps']+=1
+        elif valid and online==0 and was_online!=0 and status=='Discharging' and state.get('status') in ('Charging','Full','Not charging'):
+            state.update(used_wh=0.0,minutes=0.0,gaps=0)
+        if not valid:
+            state['sensor_interrupted']=True
+        else:
+            if state.pop('sensor_interrupted',False):
+                state['gaps']+=1
+            state.update(epoch=now,status=status,v=v,i=i)
+        if online is not None:
+            state['online']=online
+        powers=state.setdefault('discharge_power',[])
+        powers[:]=[p for p in powers if 0<=now-p[0]<=300]
+        if valid and online==0 and status=='Discharging' and i<0:
+            powers.append([now,-v*i/1e12])
+            if origin is None and not origin_checked:
+                _, first_reading = recover_unplugged_totals()
+                if first_reading is not None:
+                    origin = used_on_calibration_curve(*first_reading)
+                    origin_checked = True
+            if origin is not None:
+                state['unplugged_origin_wh'] = origin
+                state['energy_anchor'] = True
+            if not state.get('energy_anchor') and not state['gaps'] and now-state.get('curve_checked_at',0)>=60:
+                sample_v,sample_i,measured=first_discharge or (v,i,state['used_wh'])
+                curve_used=used_on_calibration_curve(sample_v,sample_i)
+                if curve_used is not None and curve_used>=measured:
+                    state['estimated_prior_wh']=curve_used-measured
+                    state['energy_anchor']=True
+                state['curve_checked_at']=now
+        if origin is None:
+            state.pop('unplugged_origin_wh', None)
+        state['unplugged_origin_checked'] = origin_checked
+        if now-state.get('learning_updated',0)>=30:
+            learn_curve(state,boot,status,v,i,now)
+            state['learning_updated']=now
+        estimate=projection(v,i,status,state,boot) if online==0 else None
+        label={'Discharging':'BAT','Charging':'CHG','Full':'FULL'}.get(status,'BAT')
+        text=f'{label} {v/1e6:.2f}V' if v is not None else f'{label} --'
+        css={'Charging':'charging','Full':'full','Discharging':'discharging'}.get(status,'unknown')
+        lines=[f"Estado: { {'Discharging':'Descargando','Charging':'Cargando','Full':'Carga completa'}.get(status,'Sensor sin respuesta') }"]
+        if v is not None:lines.append(f'Voltaje: {v/1e6:.3f} V')
+        if i is not None:lines.append(f'Corriente: {i/1e6:+.3f} A')
+        if v is not None and i is not None:lines.append(f'Flujo de batería: {v*i/1e12:+.2f} W')
+        if charging is not None:
+            remaining,watts,mins=charging
+            lines.append(f"Potencia de carga media reciente: {watts:.2f} W")
+            if v>=4180000:
+                text='CHG finalizando'
+                lines.append('Fase final: cerca de 4,2 V; esperar que disminuya la corriente.')
+            elif remaining<=0:
+                text='CHG '+f'{v/1e6:.2f}V'
+                lines.append('Referencia de energía repuesta; continúa cargando hasta terminación del controlador.')
+            elif mins is not None and mins<=1440 and not state['charge_gaps'] and len(state['charge_power'])>=3 and now-state['charge_power'][0][0]>=60:
+                text=f'CHG ~{duration(mins)}'
+                lines.append(f'Por reponer según referencia: ~{remaining:.2f} Wh')
+                lines.append(f'Tiempo para reponer energía: ~{duration(mins)}; la fase final puede alargarlo.')
+            else:
+                lines.append('Reuniendo potencia media estable; carga lenta o datos incompletos pueden impedir la proyección.')
+            lines.append('Referencia: energía entregada antes del apagado; pérdidas y carga residual no medidas.')
+        if status=='Discharging':
+            # Tiempo transcurrido sólo en el tooltip.
+            lines.extend([f"Tiempo de descarga registrado: {duration(state['minutes'])}",
+                f"Energía entregada registrada: {state['used_wh']:.2f} Wh"])
+            if state['gaps']:lines.append(f"Intervalos sin medir: {state['gaps']}; energía parcial.")
+        if online == 0:
+            lines.append(f'Uso acumulado sin cargador: {duration(totals[0])} · {totals[1]:.2f} Wh')
+            if last_charge is not None:
+                minutes, energy, gaps = last_charge
+                partial = ' (registro parcial)' if gaps else ''
+                lines.append(f'Última carga registrada: {duration(minutes)} · {energy:.2f} Wh{partial}')
+        elif online == 1:
+            if 'charge_wh' in state:
+                partial = ' (registro parcial)' if state['charge_gaps'] else ''
+                lines.append(f"Carga acumulada: {duration(state['charge_minutes'])} · {state['charge_wh']:.2f} Wh{partial}")
+            if last_discharge is not None:
+                minutes, energy = last_discharge
+                lines.append(f'Última descarga registrada: {duration(minutes)} · {energy:.2f} Wh')
+        if estimate is not None:
+            pct,mins,wh=estimate;text=f'BAT ~{pct}% ~{duration(mins)}'
+            if 'estimated_prior_wh' in state or state.get('unplugged_origin_wh',0)>0:
+                lines.append('Punto de partida estimado con voltaje y corriente de la descarga de referencia.')
+            lines.extend([f'Reserva observada estimada: {pct} % · {wh:.2f} Wh',
+                f'Autonomía restante aproximada: ~{duration(mins)}',
+                'Referencia de uso: 24,5 Wh. Unas 4 h al consumo de referencia; el tiempo varía con el uso.'])
+            css='critical' if pct<=10 else 'warning' if pct<=20 else css
+        notify(state,online,status,estimate,mono)
+        save(ROOT/'indicator-direct.json',state)
+        # Conservar muestras propias para reconstruir el consumo después de reinicios de la barra.
+        if valid and now-state.get('logged',0)>=60:
+            path=ROOT/f'sensors-{time.strftime("%Y-%m-%d")}.csv';new=not path.exists() or path.stat().st_size==0
+            with path.open('a',newline='') as f:
+                w=csv.writer(f)
+                if new:w.writerow(['epoch','boot_id','capacity_pct','status','voltage_uv','current_ua','calibrate'])
+                w.writerow([int(now),boot,number(BAT/'capacity'),status,v,i,number(BAT/'calibrate')])
+            state['logged']=now;save(ROOT/'indicator-direct.json',state)
+        # Muestra persistente en cada actualización, incluso si falla el sensor.
+        path=ROOT/f'cutoff-{boot}.csv'
+        new=not path.exists() or path.stat().st_size==0
+        with path.open('a',newline='') as handle:
+            writer=csv.writer(handle)
+            if new:writer.writerow(['epoch','status','voltage_uv','current_ua','online','used_wh','valid'])
+            writer.writerow([now,status,v,i,online,state['used_wh'],valid])
+            handle.flush()
+            os.fsync(handle.fileno())
+        if '--vertical' in sys.argv:text=text.replace(' ','\n')
+        print(json.dumps({'text':text,'tooltip':'\n'.join(lines),'class':css},ensure_ascii=False))
+
+if __name__=='__main__':main()

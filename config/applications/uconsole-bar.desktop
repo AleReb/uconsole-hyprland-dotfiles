@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Posición de la barra
+Comment=Cambiar la barra de información a izquierda, derecha, arriba o abajo
+Exec=@HOME@/.local/bin/uconsole-bar select
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=barra;panel;waybar;posición;

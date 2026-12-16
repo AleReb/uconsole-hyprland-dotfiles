@@ -1,14 +1,22 @@
 {
   "layer": "top",
-  "position": "top",
-  "height": 34,
+  "position": "left",
   "spacing": 0,
-  "margin-top": 0,
-  "margin-left": 0,
-  "margin-right": 0,
-  "modules-left": ["hyprland/workspaces"],
-  "modules-center": ["custom/clock"],
-  "modules-right": ["temperature", "custom/cpu", "custom/gpu", "pulseaudio", "custom/battery", "tray"],
+  "modules-left": [
+    "custom/bar-menu",
+    "hyprland/workspaces"
+  ],
+  "modules-center": [
+    "custom/clock"
+  ],
+  "modules-right": [
+    "temperature",
+    "custom/cpu",
+    "custom/gpu",
+    "pulseaudio",
+    "custom/battery",
+    "tray"
+  ],
   "hyprland/workspaces": {
     "disable-scroll": true,
     "all-outputs": true,
@@ -27,45 +35,82 @@
     }
   },
   "custom/clock": {
-    "exec": "~/.local/bin/uconsole-clock-calendar",
+    "exec": "~/.local/bin/uconsole-clock-calendar --vertical",
     "interval": 30,
     "return-type": "json",
     "tooltip": true,
-    "on-click": "sh -c 'yad --calendar --width=640 --height=520 --fixed --no-buttons --title=Calendar >/dev/null 2>&1 &'"
+    "on-click": "sh -c 'yad --calendar --width=640 --height=520 --fixed --no-buttons --title=Calendar >/dev/null 2>&1 &'",
+    "justify": "center",
+    "on-click-right": "~/.local/bin/uconsole-bar select"
   },
   "pulseaudio": {
-    "format": "VOL {volume}",
-    "format-muted": "MUTE",
-    "on-click": "pavucontrol"
+    "format": "{icon}\n{volume}%",
+    "format-muted": "󰖁\n—",
+    "on-click": "pavucontrol",
+    "format-icons": [
+      "",
+      "",
+      ""
+    ],
+    "tooltip-format": "Volumen: {volume}% · Clic para ajustar",
+    "justify": "center"
   },
   "custom/cpu": {
-    "exec": "~/.local/bin/uconsole-cpu-load",
+    "exec": "~/.local/bin/uconsole-bar-metric cpu --vertical",
     "interval": 2,
     "return-type": "json",
-    "tooltip": true
+    "tooltip": true,
+    "justify": "center"
   },
   "custom/gpu": {
-    "exec": "~/.local/bin/uconsole-gpu-load",
+    "exec": "~/.local/bin/uconsole-bar-metric gpu --vertical",
     "interval": 2,
     "return-type": "json",
-    "tooltip": true
+    "tooltip": true,
+    "justify": "center"
   },
   "temperature": {
     "thermal-zone": 0,
     "critical-threshold": 80,
-    "format": "T {temperatureC}C",
-    "tooltip": false
+    "format": "\n{temperatureC}°",
+    "tooltip": true,
+    "tooltip-format": "Temperatura del procesador: {temperatureC} °C",
+    "justify": "center"
   },
   "backlight": {
     "format": "BRT {percent}"
   },
   "custom/battery": {
-    "exec": "~/.local/bin/uconsole-battery-status",
-    "interval": 10,
+    "exec": "~/.local/bin/uconsole-bar-metric battery --vertical",
+    "interval": 2,
     "return-type": "json",
-    "tooltip": true
+    "tooltip": true,
+    "justify": "center"
   },
   "tray": {
-    "spacing": 6
-  }
+    "spacing": 8,
+    "icon-size": 14
+  },
+  "margin": "0px",
+  "custom/bar-menu": {
+    "format": "⏻",
+    "tooltip-format": "Apagar · Reiniciar · Suspender · Salir al terminal",
+    "on-click": "~/.local/bin/uconsole-power-menu"
+  },
+  "network": {
+    "interface": "wlan*",
+    "interval": 5,
+    "justify": "center",
+    "format-wifi": "\n{signalStrength}%",
+    "format-disconnected": "󰖪\n—",
+    "format-disabled": "󰖪\n—",
+    "format-linked": "\n…",
+    "tooltip": true,
+    "tooltip-format-wifi": "Wi-Fi: {essid}\nSeñal: {signalStrength}% ({signaldBm} dBm)\nFrecuencia: {frequency} MHz\nIP: {ipaddr}\nClic para configurar conexiones",
+    "tooltip-format-disconnected": "Wi-Fi sin conexión",
+    "tooltip-format-disabled": "Wi-Fi desactivado",
+    "tooltip-format-linked": "Wi-Fi: esperando dirección IP",
+    "on-click": "nm-connection-editor"
+  },
+  "width": 42
 }

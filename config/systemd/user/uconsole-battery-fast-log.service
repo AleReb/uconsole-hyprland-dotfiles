@@ -1,0 +1,7 @@
+[Unit]
+Description=Registro de bateria cada segundo para diagnosticar apagados
+
+[Service]
+ExecStart=@HOME@/.local/bin/uconsole-battery-fast-log
+Restart=on-failure
+RestartSec=2

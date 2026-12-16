@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Medición del ciclo de las 21700 hasta el 20 % AXP; no altera el PMIC."""
+import csv
+import datetime
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def main():
+    root = Path.home() / '.local/state/uconsole-battery'
+    activation = json.loads(Path('@HOME@/fix uconsole/recalibracion-bateria-20261106/activacion-21700.json').read_text())
+    since = datetime.datetime.fromisoformat(activation['time']).timestamp()
+    points = []
+    for path in sorted(root.glob('fast-*.csv')):
+        with path.open() as handle:
+            for r in csv.DictReader(handle):
+                try:
+                    ts = datetime.datetime.fromisoformat(r['time']).timestamp()
+                    if ts >= since:
+                        points.append((ts, r['boot_id'], r['status'], int(r['capacity']),
+                                       int(r['voltage_now']) / 1e6, int(r['current_now']) / 1e6))
+                except (KeyError, ValueError, TypeError):
+                    continue
+    points.sort()
+    first = next((n for n,p in enumerate(points) if p[2] == 'Discharging' and p[5] < 0), None)
+    if first is None:
+        print(json.dumps({'state':'esperando descarga'}, ensure_ascii=False))
+        return
+    points = points[first:]
+    boot = points[0][1]
+    wh = ah = covered = 0.0
+    gaps = 0
+    last = points[0]
+    cutoff = last[3] <= 20
+    recharge = False
+    for p in points[1:]:
+        if cutoff or p[1] != boot:
+            break
+        if p[2] == 'Charging' or p[5] > 0:
+            recharge = True
+            break
+        dt = p[0] - last[0]
+        if 0 < dt <= 3:
+            wh += (-last[4] * last[5] - p[4] * p[5]) / 2 * dt / 3600
+            ah += (-last[5] - p[5]) / 2 * dt / 3600
+            covered += dt
+        elif dt > 3:
+            gaps += 1
+        last = p
+        cutoff = p[3] <= 20
+    report = {
+        'state': 'limite 20 % registrado' if cutoff else 'recarga interrumpió medición' if recharge else 'descarga registrada, límite aún no observado',
+        'start_time':datetime.datetime.fromtimestamp(points[0][0]).astimezone().isoformat(),
+        'last_time':datetime.datetime.fromtimestamp(last[0]).astimezone().isoformat(),
+        'elapsed_minutes':round((last[0]-points[0][0])/60,2),
+        'covered_minutes':round(covered/60,2),
+        'discharged_wh':round(wh,4), 'discharged_mah':round(ah*1000),
+        'last_axp_pct':last[3], 'last_voltage_v':last[4],
+        'last_current_a':last[5], 'gaps_over_3s':gaps,
+        'note':'Energía observada hasta el límite práctico; no capacidad electroquímica total. Huecos excluidos de la integración.'
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if '--save-limit' in sys.argv and cutoff:
+        path = root / 'usable-21700-limit-20.json'
+        if not path.exists():
+            with path.open('x') as handle:
+                json.dump(report, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+
+if __name__ == '__main__':
+    main()

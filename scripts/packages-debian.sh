@@ -23,9 +23,11 @@ fi
 
 sudo apt update
 sudo apt install -y \
-    git waybar wofi foot swaybg keyd cava fastfetch ffmpeg imagemagick mpv libmpv2 cpulimit \
+    git waybar wofi foot swaybg keyd cava python3-pygame fastfetch ffmpeg imagemagick mpv libmpv2 cpulimit \
     yad liblz4-1 libxxhash0 bluez blueman \
-    wl-clipboard playerctl pavucontrol network-manager-gnome wev kanshi
+    wl-clipboard playerctl pavucontrol network-manager-gnome wev kanshi \
+    dunst libnotify-bin brightnessctl grim slurp kitty pcmanfm zenity \
+    python3-gi gir1.2-gtk-3.0 python3-dbus
 
 sudo apt install -y -t trixie-backports \
     hyprland uwsm xdg-desktop-portal-hyprland \

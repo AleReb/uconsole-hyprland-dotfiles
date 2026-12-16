@@ -1,0 +1,52 @@
+#!/bin/sh
+
+action=${1:-}
+step=${UCONSOLE_VOLUME_STEP:-5}
+max=${UCONSOLE_VOLUME_MAX:-2.0}
+log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/uconsole"
+log_file="$log_dir/volume.log"
+
+mkdir -p "$log_dir" 2>/dev/null || true
+printf '%s action=%s pid=%s display=%s wayland=%s\n' \
+  "$(date '+%F %T')" "$action" "$$" "${DISPLAY:-}" "${WAYLAND_DISPLAY:-}" >>"$log_file" 2>/dev/null || true
+
+case "$action" in
+  down)
+    if timeout 3s wpctl set-volume @DEFAULT_AUDIO_SINK@ "${step}%-" >>"$log_file" 2>&1; then
+      printf '%s wpctl=ok action=%s\n' "$(date '+%F %T')" "$action" >>"$log_file" 2>/dev/null || true
+    else
+      rc=$?
+      printf '%s wpctl=fail action=%s rc=%s\n' "$(date '+%F %T')" "$action" "$rc" >>"$log_file" 2>/dev/null || true
+      exit 0
+    fi
+    ;;
+  up)
+    if timeout 3s wpctl set-volume -l "$max" @DEFAULT_AUDIO_SINK@ "${step}%+" >>"$log_file" 2>&1; then
+      printf '%s wpctl=ok action=%s\n' "$(date '+%F %T')" "$action" >>"$log_file" 2>/dev/null || true
+    else
+      rc=$?
+      printf '%s wpctl=fail action=%s rc=%s\n' "$(date '+%F %T')" "$action" "$rc" >>"$log_file" 2>/dev/null || true
+      exit 0
+    fi
+    ;;
+  mute)
+    if timeout 3s wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle >>"$log_file" 2>&1; then
+      printf '%s wpctl=ok action=%s\n' "$(date '+%F %T')" "$action" >>"$log_file" 2>/dev/null || true
+    else
+      rc=$?
+      printf '%s wpctl=fail action=%s rc=%s\n' "$(date '+%F %T')" "$action" "$rc" >>"$log_file" 2>/dev/null || true
+      exit 0
+    fi
+    ;;
+  *)
+    printf '%s invalid-action=%s\n' "$(date '+%F %T')" "$action" >>"$log_file" 2>/dev/null || true
+    exit 64
+    ;;
+esac
+
+(
+  timeout 2s "$HOME/.config/volume_osd.sh" >>"$log_file" 2>&1
+  printf '%s osd=done action=%s\n' "$(date '+%F %T')" "$action" >>"$log_file" 2>/dev/null || true
+) &
+
+exit 0

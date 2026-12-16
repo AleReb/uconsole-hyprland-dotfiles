@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Reposo de pantalla
+Comment=Tiempos de apagado de pantalla y suspensión a RAM
+Exec=@HOME@/.local/bin/uconsole-idle-menu
+Icon=preferences-desktop-screensaver
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=reposo;suspender;pantalla;apagar;dpms;hypridle;sleep;

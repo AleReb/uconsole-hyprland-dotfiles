@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Reiniciar Wi-Fi
+Comment=Reiniciar el Wi-Fi del uConsole y reconectar a las redes guardadas
+Exec=@HOME@/.local/bin/uconsole-reiniciar-wifi
+Icon=network-wireless
+Terminal=false
+Categories=Network;
+Keywords=wifi;red;reiniciar;conexion;
+StartupNotify=false

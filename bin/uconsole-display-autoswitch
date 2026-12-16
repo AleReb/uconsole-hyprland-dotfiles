@@ -19,7 +19,7 @@ log() {
 }
 
 maybe_legacy_switch() {
-    status=$(/home/uconsole/.local/bin/uconsole-display-switch status 2>/dev/null || true)
+    status=$(@HOME@/.local/bin/uconsole-display-switch status 2>/dev/null || true)
     current=$(printf '%s\n' "$status" | sed -n 's/^CURRENT_MODE=//p' | tail -n 1)
     target=$(printf '%s\n' "$status" | sed -n 's/^TARGET_MODE=//p' | tail -n 1)
 
@@ -28,7 +28,7 @@ maybe_legacy_switch() {
 
     if [ "$current" != "$target" ] && [ "$target" != unknown ]; then
         log "legacy-switch current=$current target=$target"
-        /home/uconsole/.local/bin/uconsole-display-switch switch
+        @HOME@/.local/bin/uconsole-display-switch switch
         exit 0
     fi
 }
@@ -47,7 +47,7 @@ hdmi_state() {
 }
 
 refresh_waybar() {
-    helper=/home/uconsole/.local/bin/uconsole-waybar-restart
+    helper=@HOME@/.local/bin/uconsole-waybar-restart
     sleep 1
     if pkill -USR2 -x waybar >/dev/null 2>&1; then
         log "waybar-reloaded"
@@ -72,7 +72,7 @@ restore_internal_wallpaper() {
     while [ "$attempt" -le 8 ]; do
         monitors=$(hyprctl monitors 2>/dev/null || true)
         if printf '%s\n' "$monitors" | grep -q '^Monitor DSI-' && ! printf '%s\n' "$monitors" | grep -q '^Monitor HDMI-'; then
-            if /home/uconsole/.local/bin/uconsole-wallpaper apply; then
+            if @HOME@/.local/bin/uconsole-wallpaper apply; then
                 log "wallpaper-restored internal attempt=$attempt"
                 return 0
             fi
@@ -89,15 +89,16 @@ restore_internal_wallpaper() {
 last_state=$(hdmi_state)
 log "started mode=hotplug state=$last_state"
 
+maybe_legacy_switch
 while :; do
-    maybe_legacy_switch
     state=$(hdmi_state)
     if [ "$state" != "$last_state" ]; then
         log "hotplug old=$last_state new=$state"
+        maybe_legacy_switch
         case "$state" in
             connected:*)
                 output=${state#connected:}
-                if /home/uconsole/.local/bin/uconsole-wallpaper output "$output"; then
+                if @HOME@/.local/bin/uconsole-wallpaper output "$output"; then
                     log "wallpaper-restored output=$output"
                 else
                     log "wallpaper-restore-failed output=$output"

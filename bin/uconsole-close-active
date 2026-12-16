@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+"""Cierra la ventana activa; en Cloudflare termina también su servicio de usuario."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+
+
+def main():
+    active = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+    if not active.get("address"):
+        return
+    pid = int(active.get("pid", 0))
+    exe = Path(f"/proc/{pid}/exe")
+    try:
+        is_cloudflare = exe.resolve(strict=True).name == "warp-taskbar"
+    except (OSError, RuntimeError):
+        return
+    if is_cloudflare:
+        subprocess.run(["systemctl", "--user", "stop", "warp-taskbar.service"], check=True)
+        try:
+            if exe.resolve(strict=True).name == "warp-taskbar":
+                os.kill(pid, signal.SIGTERM)
+        except (OSError, RuntimeError):
+            pass
+    else:
+        subprocess.run(["hyprctl", "dispatch", "killactive"], check=True)
+
+
+if __name__ == "__main__":
+    main()

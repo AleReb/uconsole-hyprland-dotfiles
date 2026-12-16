@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+import subprocess
+import time
+
+
+def nmcli(*args):
+    return subprocess.run(["nmcli", *args], text=True, capture_output=True, timeout=40)
+
+
+def connected():
+    return nmcli("-g", "GENERAL.STATE", "device", "show", "wlan0").stdout.startswith("100 ")
+
+
+def main():
+    time.sleep(20)
+    if connected():
+        return
+
+    profiles = []
+    for row in nmcli("-t", "-f", "UUID,TYPE,TIMESTAMP", "connection", "show").stdout.splitlines():
+        uuid, kind, timestamp = row.split(":")
+        if kind != "802-11-wireless" or not timestamp.isdecimal() or int(timestamp) == 0:
+            continue
+        ssid = nmcli("-e", "no", "-g", "802-11-wireless.ssid", "connection", "show", uuid).stdout.rstrip("\n")
+        if ssid:
+            profiles.append((ssid == "Colaboradores UDD", int(timestamp), uuid, ssid))
+
+    visible = set(nmcli("-t", "-e", "no", "-f", "SSID", "device", "wifi", "list",
+                        "ifname", "wlan0", "--rescan", "yes").stdout.splitlines())
+    for _, _, uuid, ssid in sorted(profiles, reverse=True):
+        if connected():
+            return
+        if ssid in visible:
+            result = nmcli("--wait", "30", "connection", "up", "uuid", uuid, "ifname", "wlan0")
+            status = "conectado" if result.returncode == 0 else "falló"
+            subprocess.run(["logger", "-t", "uconsole-wifi-escritorio", f"{ssid}: {status}"])
+            if result.returncode == 0:
+                return
+
+
+if __name__ == "__main__":
+    main()

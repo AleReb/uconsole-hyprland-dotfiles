@@ -172,6 +172,7 @@ animated_playback_file() {
 }
 
 stop_legacy_wallpaper_processes() {
+    systemctl --user stop uconsole-wallpaper-player.service >/dev/null 2>&1 || true
     if [ -s "$swaybg_pid" ]; then
         kill "$(cat "$swaybg_pid")" >/dev/null 2>&1 || true
     fi
@@ -213,6 +214,25 @@ start_animated_wallpaper() {
 
     play_file="$(animated_playback_file "$img")" || return 1
     options="no-audio loop-file=inf panscan=1 osc=no input-vo-keyboard=no no-input-default-bindings vf=fps=${animated_fps} title=uconsole-animated-wallpaper"
+    # Keep playback independent of the launching shell; systemd records failures
+    # and limits the whole player without an external SIGSTOP/SIGCONT loop.
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemctl --user reset-failed uconsole-wallpaper-player.service >/dev/null 2>&1 || true
+        if systemd-run --user --collect --unit=uconsole-wallpaper-player \
+            --property=Restart=on-failure --property=RestartSec=3 \
+            --property="CPUQuota=${animated_limit}%" --property=Nice=15 \
+            "$(command -v taskset)" -c "$animated_cpu" "$(command -v mpvpaper)" \
+            -o "$options term-status-msg=" ALL "$play_file" >> "$log_file" 2>&1; then
+            sleep 2
+            if systemctl --user is-active --quiet uconsole-wallpaper-player.service; then
+                pkill -x swaybg >/dev/null 2>&1 || true
+                rm -f "$swaybg_pid"
+                log_msg "mpvpaper service started file=$play_file"
+                return 0
+            fi
+            systemctl --user stop uconsole-wallpaper-player.service >/dev/null 2>&1 || true
+        fi
+    fi
     attempt=1
     while [ "$attempt" -le 2 ]; do
         if command -v cpulimit >/dev/null 2>&1 && command -v taskset >/dev/null 2>&1; then

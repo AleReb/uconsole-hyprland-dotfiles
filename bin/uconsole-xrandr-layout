@@ -1,0 +1,80 @@
+#!/bin/sh
+set -u
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOG=${XDG_RUNTIME_DIR:-/tmp}/uconsole-xrandr-layout.log
+
+log() {
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"
+}
+
+connected_output() {
+    for output in "$@"; do
+        if xrandr --query | grep -q "^$output connected"; then
+            printf '%s\n' "$output"
+            return 0
+        fi
+    done
+    return 1
+}
+
+link_secondary_providers() {
+    providers=$(xrandr --listproviders 2>/dev/null) || return 0
+    sink=$(printf '%s\n' "$providers" | awk '
+        /^Provider 0:/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "id:") {
+                    print $(i + 1)
+                    exit
+                }
+            }
+        }
+    ')
+
+    [ -n "${sink:-}" ] || return 0
+
+    printf '%s\n' "$providers" | awk '
+        /^Provider [1-9][0-9]*:/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "id:") {
+                    print $(i + 1)
+                    break
+                }
+            }
+        }
+    ' | while read -r source; do
+        [ -n "$source" ] && xrandr --setprovideroutputsource "$source" "$sink" >/dev/null 2>&1 || true
+    done
+}
+
+apply_layout() {
+    link_secondary_providers
+    sleep 0.3
+
+    internal=$(connected_output DSI-2 DSI-1) || {
+        log "No connected DSI output found"
+        return 1
+    }
+
+    hdmi=$(connected_output HDMI-1-1 HDMI-1 HDMI-A-1 HDMI-1-2 HDMI-A-2 || true)
+
+    if [ -n "$hdmi" ]; then
+        log "Applying layout: $internal rotated right, $hdmi enabled to the right"
+        xrandr \
+            --output "$internal" --auto --rotate right --pos 0x0 \
+            --output "$hdmi" --auto --right-of "$internal"
+    else
+        log "Applying internal-only layout: $internal rotated right"
+        xrandr --output "$internal" --auto --rotate right --pos 0x0
+    fi
+}
+
+for _ in 1 2 3 4 5 6 7 8; do
+    if xrandr --query >/dev/null 2>&1 && apply_layout; then
+        exit 0
+    fi
+    sleep 1
+done
+
+log "Failed to apply xrandr layout"
+exit 1

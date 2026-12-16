@@ -1,0 +1,111 @@
+#!/usr/bin/python3
+"""Keep the desktop awake while a browser holds an unfinished download open."""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+import dbus
+
+BROWSERS = {"chrome", "chromium", "chromium-browse", "firefox", "firefox-bin", "firefox-esr"}
+REASON = "Descargas del navegador en curso"
+
+
+def downloads(proc=Path('/proc')):
+    found = set()
+    for process in proc.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            if process.stat().st_uid != os.getuid():
+                continue
+            if (process / 'comm').read_text().strip() not in BROWSERS:
+                continue
+            for fd in (process / 'fd').iterdir():
+                try:
+                    target = str(fd.readlink()).removesuffix(' (deleted)')
+                    if target.endswith(('.crdownload', '.part')):
+                        found.add(target)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+    return found
+
+
+class Inhibitors:
+    def __init__(self):
+        self.session = dbus.SessionBus()
+        self.system = dbus.SystemBus()
+        self.cookie = None
+        self.owner = None
+        self.sleep_fd = None
+
+    def acquire(self):
+        # Reacquire the cookie if hypridle has restarted.
+        owner = self.session.get_name_owner('org.freedesktop.ScreenSaver')
+        if self.cookie is None or owner != self.owner:
+            screen = dbus.Interface(self.session.get_object(owner, '/org/freedesktop/ScreenSaver'),
+                                    'org.freedesktop.ScreenSaver')
+            self.cookie = screen.Inhibit('uconsole-download-guard', REASON)
+            self.owner = owner
+        if self.sleep_fd is None:
+            manager = dbus.Interface(self.system.get_object('org.freedesktop.login1',
+                                     '/org/freedesktop/login1'), 'org.freedesktop.login1.Manager')
+            self.sleep_fd = manager.Inhibit('sleep', 'uconsole-download-guard', REASON, 'block').take()
+
+    def release(self):
+        if self.cookie is not None:
+            try:
+                screen = dbus.Interface(self.session.get_object(self.owner, '/org/freedesktop/ScreenSaver'),
+                                        'org.freedesktop.ScreenSaver')
+                screen.UnInhibit(self.cookie)
+            except dbus.DBusException:
+                pass
+            self.cookie = None
+            self.owner = None
+        if self.sleep_fd is not None:
+            os.close(self.sleep_fd)
+            self.sleep_fd = None
+
+
+def main():
+    if '--check' in sys.argv:
+        print(json.dumps({'open_downloads': len(downloads())}))
+        return
+    running = True
+
+    def stop(*_):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    inhibitors = Inhibitors()
+    last_download = float('-inf')
+    active = False
+    try:
+        while running:
+            if downloads():
+                last_download = time.monotonic()
+            wanted = time.monotonic() - last_download < 15
+            try:
+                if wanted:
+                    inhibitors.acquire()
+                else:
+                    inhibitors.release()
+                if active != wanted:
+                    print('Descargas: protección activada' if wanted else
+                          'Descargas terminadas: reposo normal restaurado', flush=True)
+                    active = wanted
+            except dbus.DBusException as exc:
+                print(f'No se pudo actualizar la protección: {exc}', file=sys.stderr, flush=True)
+            time.sleep(3 if wanted else 10)
+    finally:
+        inhibitors.release()
+
+
+if __name__ == '__main__':
+    main()

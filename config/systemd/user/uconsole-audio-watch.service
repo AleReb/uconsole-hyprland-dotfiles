@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe uConsole RP1 audio timing
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/uconsole-audio-watch.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target
