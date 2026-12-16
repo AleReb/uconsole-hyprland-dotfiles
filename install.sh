@@ -15,3 +15,5 @@ esac
 "$ROOT/scripts/install-jetbrainsmono-nerd-font.sh"
 "$ROOT/scripts/build-aquamarine-uconsole.sh"
 "$ROOT/scripts/install.sh" "$@"
+"$ROOT/scripts/wallpapers.sh" download ||
+    printf 'No se pudieron descargar los fondos; repite luego: scripts/wallpapers.sh download\n' >&2

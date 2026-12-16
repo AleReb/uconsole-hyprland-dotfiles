@@ -72,12 +72,26 @@ external power.
 
 ### Not included
 
-- Wallpapers: copy `~/.local/share/wallpapers` separately.
 - Google Chrome and VS Code, which `Super + B` and `Super + C` open; they are not Debian packages.
 - Cloudflare One Client, saved Wi-Fi networks, and the Remmina connection.
 - Game launchers, and the kernel with suspend support, which is in
   [uconsole-cm5-suspend](https://github.com/AleReb/uconsole-cm5-suspend).
 - TTY1 autologin, which is set with `raspi-config`.
+
+### Wallpapers
+
+The full installer also downloads the wallpapers (about 400 MB) from the
+[`wallpapers` release](https://github.com/AleReb/uconsole-hyprland-dotfiles/releases/tag/wallpapers).
+Existing files are kept. To download them alone, or publish the current folder
+again after adding some:
+
+```sh
+./scripts/wallpapers.sh download
+./scripts/wallpapers.sh upload
+```
+
+The images and videos belong to their authors and are not covered by the MIT
+license.
 
 ## Saving the current configuration
 
