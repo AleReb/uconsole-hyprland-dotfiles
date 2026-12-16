@@ -80,18 +80,18 @@ external power.
 
 ### Wallpapers
 
-The full installer also downloads the wallpapers (about 400 MB) from the
+The full installer also downloads the three official Hyprland wallpapers
+(BSD-3-Clause) from the
 [`wallpapers` release](https://github.com/AleReb/uconsole-hyprland-dotfiles/releases/tag/wallpapers).
-Existing files are kept. To download them alone, or publish the current folder
-again after adding some:
+Existing files are kept. To download them alone:
 
 ```sh
 ./scripts/wallpapers.sh download
-./scripts/wallpapers.sh upload
 ```
 
-The images and videos belong to their authors and are not covered by the MIT
-license.
+Other wallpapers are not published because their licenses are unknown. Back up
+`~/.local/share/wallpapers` separately. `wallpapers.sh upload` only publishes
+the files in its `FREE` list; add one there once its license is confirmed.
 
 ## Saving the current configuration
 
