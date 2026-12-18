@@ -4,7 +4,8 @@ set -eu
 theme="${1:-select}"
 
 list_themes() {
-    printf '%s\n' classic tokyo-night catppuccin-mocha gruvbox-dark nord dracula rose green graphite
+    printf '%s\n' classic tokyo-night catppuccin-mocha gruvbox-dark nord dracula rose green graphite \
+        solus-anime-violet solus-tokyo-night solus-cyberpunk-neon solus-dracula-night solus-nord-frost solus-oled-platinum solus-lain-wired-y2k solus-y2k-chrome-ice solus-eva-unit-01 solus-akira-neo-tokyo solus-ghost-in-the-shell solus-monogatari-crimson solus-catppuccin-mocha solus-gruvbox-dark
 }
 
 pick_theme() {
@@ -45,6 +46,49 @@ apply_theme() {
             ;;
         graphite)
             bg="16181d"; bg2="101217"; panel="22, 24, 29"; fg="f2f4f8"; accent1="c8d0e0"; accent2="8b949e"; warn="d7ba7d"; crit="e06c75"; green="98c379"; white="f2f4f8"
+            ;;
+        # Paletas de Solus (src/ui/theme.rs); fondo, crit y green son derivados.
+        solus-anime-violet)
+            bg="181421"; bg2="100d16"; panel="24, 20, 33"; fg="ffffff"; accent1="bd93f9"; accent2="ff79c6"; warn="fbbf24"; crit="ff5f73"; green="7ee2a0"; white="ffffff"
+            ;;
+        solus-tokyo-night)
+            bg="1a1b26"; bg2="16161e"; panel="26, 27, 38"; fg="f0f4ff"; accent1="7dcfff"; accent2="bb9af7"; warn="e0af68"; crit="f7768e"; green="9ece6a"; white="f0f4ff"
+            ;;
+        solus-cyberpunk-neon)
+            bg="160d1f"; bg2="0f0915"; panel="22, 13, 31"; fg="ffffff"; accent1="ff007f"; accent2="00f0ff"; warn="ffe600"; crit="ff5f73"; green="7ee2a0"; white="ffffff"
+            ;;
+        solus-dracula-night)
+            bg="282a36"; bg2="21222c"; panel="40, 42, 54"; fg="f8f8f2"; accent1="bd93f9"; accent2="8be9fd"; warn="50fa7b"; crit="ff5555"; green="50fa7b"; white="f8f8f2"
+            ;;
+        solus-nord-frost)
+            bg="2e3440"; bg2="242933"; panel="46, 52, 64"; fg="eceff4"; accent1="88c0d0"; accent2="81a1c1"; warn="a3be8c"; crit="bf616a"; green="a3be8c"; white="eceff4"
+            ;;
+        solus-oled-platinum)
+            bg="000000"; bg2="0b0c0f"; panel="0, 0, 0"; fg="ffffff"; accent1="eceff4"; accent2="bec8d7"; warn="ffd700"; crit="ff5f73"; green="7ee2a0"; white="ffffff"
+            ;;
+        solus-lain-wired-y2k)
+            bg="101b15"; bg2="0a120e"; panel="16, 27, 21"; fg="eafcf2"; accent1="6effa8"; accent2="b9e0d2"; warn="ffd066"; crit="ff5f73"; green="6effa8"; white="eafcf2"
+            ;;
+        solus-y2k-chrome-ice)
+            bg="141b27"; bg2="0d121a"; panel="20, 27, 39"; fg="f2f8ff"; accent1="b2deff"; accent2="94b2ff"; warn="ffe8a8"; crit="ff5f73"; green="7ee2a0"; white="f2f8ff"
+            ;;
+        solus-eva-unit-01)
+            bg="1a1323"; bg2="110d17"; panel="26, 19, 35"; fg="f4f5fa"; accent1="80ff72"; accent2="ff9440"; warn="ffe05c"; crit="ff5f73"; green="80ff72"; white="f4f5fa"
+            ;;
+        solus-akira-neo-tokyo)
+            bg="201215"; bg2="150c0e"; panel="32, 18, 21"; fg="f8f4f4"; accent1="ff4e5c"; accent2="7dd6ff"; warn="ffd250"; crit="ff4e5c"; green="7ee2a0"; white="f8f4f4"
+            ;;
+        solus-ghost-in-the-shell)
+            bg="101c21"; bg2="0a1316"; panel="16, 28, 33"; fg="eaf9fa"; accent1="48ecda"; accent2="62ffa8"; warn="ffcc66"; crit="ff5f73"; green="62ffa8"; white="eaf9fa"
+            ;;
+        solus-monogatari-crimson)
+            bg="201318"; bg2="150d10"; panel="32, 19, 24"; fg="fcf4f6"; accent1="f25f84"; accent2="f4d4a6"; warn="ffc65c"; crit="ff5f73"; green="7ee2a0"; white="fcf4f6"
+            ;;
+        solus-catppuccin-mocha)
+            bg="1e1e2e"; bg2="181825"; panel="30, 30, 46"; fg="cdd6f4"; accent1="cba6f7"; accent2="74c7ec"; warn="fab387"; crit="f38ba8"; green="a6e3a1"; white="cdd6f4"
+            ;;
+        solus-gruvbox-dark)
+            bg="282828"; bg2="1d2021"; panel="40, 40, 40"; fg="ebdbb2"; accent1="fe8019"; accent2="8ec07c"; warn="fabd2f"; crit="fb4934"; green="b8bb26"; white="ebdbb2"
             ;;
         *)
             printf 'Unknown theme: %s\n' "$name" >&2

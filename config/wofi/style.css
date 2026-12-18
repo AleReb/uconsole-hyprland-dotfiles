@@ -1,19 +1,19 @@
 window {
-  background-color: rgba(26, 27, 38, 0.96);
-  color: #c0caf5;
+  background-color: rgba(16, 28, 33, 0.96);
+  color: #eaf9fa;
   font-family: "JetBrainsMono Nerd Font", "DejaVu Sans Mono", monospace;
   font-size: 14px;
-  border: 1px solid #bb9af7;
-  border-radius: 0px;
+  border: 1px solid #62ffa8;
+  border-radius: 10px;
 }
 
 #input {
   margin: 8px;
   padding: 10px;
-  border: 1px solid #7aa2f7;
-  border-radius: 0px;
-  background-color: #16161e;
-  color: #c0caf5;
+  border: 1px solid #48ecda;
+  border-radius: 10px;
+  background-color: #0a1316;
+  color: #eaf9fa;
 }
 
 #entry {
@@ -21,6 +21,6 @@ window {
 }
 
 #entry:selected {
-  background-color: #7aa2f7;
-  color: #1a1b26;
+  background-color: #48ecda;
+  color: #101c21;
 }

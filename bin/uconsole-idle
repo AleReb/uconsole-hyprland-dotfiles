@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import dbus
 
@@ -30,7 +31,29 @@ def rearm_timers():
     screensaver.UnInhibit(cookie)
 
 
+def solus_downloading():
+    """True while Solus downloads or processes episodes.
+
+    Its staging folder changes constantly during a download. The 5 minute margin
+    covers the gap between queued episodes and the final copy to the USB drive;
+    abandoned staging files stop counting after that.
+    """
+    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "solus"],
+                      stdout=subprocess.DEVNULL).returncode != 0:
+        return False
+    staging = Path.home() / ".cache/solus/dl-staging"
+    newest = 0
+    for path in (staging, *staging.rglob("*")):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            pass  # Removed while scanning.
+    return time.time() - newest < 300
+
+
 def can_suspend():
+    if solus_downloading():
+        return False
     manager = dbus.SystemBus().get_object("org.freedesktop.login1", "/org/freedesktop/login1")
     properties = dbus.Interface(manager, "org.freedesktop.DBus.Properties")
     blocked = properties.Get("org.freedesktop.login1.Manager", "BlockInhibited")

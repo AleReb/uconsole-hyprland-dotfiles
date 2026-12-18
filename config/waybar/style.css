@@ -5,24 +5,24 @@
   min-height: 0;
   min-width: 0;
 }
-window#waybar { background: rgba(26, 27, 38, 0.96); color: #c0caf5; border-right: 1px solid alpha(#bb9af7, 0.35); }
+window#waybar { background: transparent; color: #eaf9fa;  }
 .modules-left, .modules-center, .modules-right {
-  background: transparent;
-  border: none;
-  border-radius: 0px;
+  background: rgba(16, 28, 33, 0.96);
+  border: 1px solid alpha(#eaf9fa, 0.12);
+  border-radius: 13px;
   padding: 2px;
-  margin: 0;
+  margin: 3px 0;
 }
 tooltip {
-  background: rgba(26, 27, 38, 0.98);
-  color: #c0caf5;
-  border: 1px solid alpha(#7aa2f7, 0.35);
-  border-radius: 0px;
+  background: rgba(16, 28, 33, 0.98);
+  color: #eaf9fa;
+  border: 1px solid alpha(#48ecda, 0.35);
+  border-radius: 10px;
   padding: 10px;
 }
-tooltip label { color: #c0caf5; }
+tooltip label { color: #eaf9fa; }
 #custom-bar-menu {
-  color: #7aa2f7;
+  color: #48ecda;
   font-size: 20px;
   padding: 2px 0;
 }
@@ -30,30 +30,30 @@ tooltip label { color: #c0caf5; }
   padding: 4px 0;
   margin: 2px;
   min-width: 24px;
-  border-radius: 0px;
-  color: alpha(#c0caf5, 0.55);
+  border-radius: 8px;
+  color: alpha(#eaf9fa, 0.55);
   background: transparent;
   box-shadow: none;
   text-shadow: none;
 }
 #workspaces button.active {
-  color: #7aa2f7;
-  background: alpha(#7aa2f7, 0.18);
+  color: #48ecda;
+  background: alpha(#48ecda, 0.18);
   font-weight: bold;
 }
 #workspaces button:hover, #custom-bar-menu:hover, #pulseaudio:hover {
-  background: alpha(#7aa2f7, 0.12);
-  border-radius: 0px;
+  background: alpha(#48ecda, 0.12);
+  border-radius: 8px;
 }
-#custom-clock { padding: 5px 0; color: #c0caf5; }
+#custom-clock { padding: 5px 0; color: #eaf9fa; }
 #temperature, #custom-cpu, #custom-gpu, #pulseaudio, #custom-battery, #tray {
   padding: 4px 1px;
-  border-radius: 0px;
+  border-radius: 8px;
 }
-#temperature { color: #e0af68; }
-#custom-cpu { color: #7aa2f7; }
-#custom-gpu { color: #bb9af7; }
-#pulseaudio { color: #c0caf5; }
-#custom-battery { color: #c0caf5; }
-#custom-battery.warning { color: #e0af68; }
-#custom-battery.critical, #temperature.critical { color: #f7768e; }
+#temperature { color: #ffcc66; }
+#custom-cpu { color: #48ecda; }
+#custom-gpu { color: #62ffa8; }
+#pulseaudio { color: #eaf9fa; }
+#custom-battery { color: #eaf9fa; }
+#custom-battery.warning { color: #ffcc66; }
+#custom-battery.critical, #temperature.critical { color: #ff5f73; }

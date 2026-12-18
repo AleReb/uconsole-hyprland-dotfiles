@@ -91,7 +91,7 @@
     "spacing": 8,
     "icon-size": 14
   },
-  "margin": "0px",
+  "margin": "4px 4px 4px 4px",
   "custom/bar-menu": {
     "format": "⏻",
     "tooltip-format": "Apagar · Reiniciar · Suspender · Salir al terminal",

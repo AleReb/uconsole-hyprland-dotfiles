@@ -13,9 +13,9 @@ padding = 10
 horizontal_padding = 12
 text_icon_padding = 8
 frame_width = 2
-frame_color = "#bb9af7"
+frame_color = "#62ffa8"
 separator_color = frame
-corner_radius = 0
+corner_radius = 10
 progress_bar = true
 progress_bar_height = 8
 progress_bar_frame_width = 0
@@ -27,17 +27,17 @@ show_age_threshold = -1
 ignore_newline = false
 
 [urgency_low]
-background = "#1a1b26ee"
-foreground = "#c0caf5"
+background = "#101c21ee"
+foreground = "#eaf9fa"
 timeout = 3
 
 [urgency_normal]
-background = "#1a1b26ee"
-foreground = "#c0caf5"
+background = "#101c21ee"
+foreground = "#eaf9fa"
 timeout = 4
 
 [urgency_critical]
-background = "#1a1b26ee"
-foreground = "#f7768e"
-frame_color = "#f7768e"
+background = "#101c21ee"
+foreground = "#ff5f73"
+frame_color = "#ff5f73"
 timeout = 0
