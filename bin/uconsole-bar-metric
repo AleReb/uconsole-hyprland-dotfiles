@@ -50,6 +50,8 @@ if '--vertical' in sys.argv:
             icon = '' if percent <= 10 else '' if percent <= 30 else '' if percent <= 55 else '' if percent <= 80 else ''
         elif label == 'FULL':
             icon = ''
+        elif label == 'LIM':  # cargador detenido por el límite de carga
+            icon = '\nLIM'
         else:
             icon = '?'
         if label == 'CHG':

@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Aplica como root los ajustes de Super+U: suspensión por batería baja (UPower) y límite de carga.
+
+Uso: uconsole-battery-apply SUSPENSION(0-5) on|off LIMITE(80|85|90|95) on|off
+Polkit permite ejecutarlo sin contraseña desde la sesión local activa; por eso
+sólo acepta esos valores y no ejecuta nada del directorio del usuario.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+UPOWER = Path('/etc/UPower/UPower.conf')
+LIMIT = Path('/etc/uconsole/charge-limit.json')
+
+
+def write_atomic(path, text):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(fd, 'w') as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(name, 0o644)
+    os.replace(name, path)
+
+
+def apply_suspend(percent, enabled):
+    text = original = UPOWER.read_text()
+    # UPower exige tres niveles descendentes; sólo el último tiene efecto aquí.
+    values = {'UsePercentageForPolicy': 'true',
+              'PercentageLow': f'{max(20, percent + 5)}.0',
+              'PercentageCritical': f'{percent + 1}.0',
+              # 0 se guarda como 0.5: actúa cuando el chip marca 0 %.
+              'PercentageAction': f'{percent or 0.5:.1f}',
+              'AllowRiskyCriticalPowerAction': 'true',
+              'CriticalPowerAction': 'Suspend' if enabled else 'Ignore'}
+    for key, value in values.items():
+        text, count = re.subn(rf'^{key}=.*$', f'{key}={value}', text, flags=re.M)
+        if count != 1:
+            sys.exit(f'{key} aparece {count} veces en {UPOWER}')
+    if text == original:
+        return
+    backup = UPOWER.with_name('UPower.conf.before-menu')
+    if not backup.exists():
+        backup.write_text(original)
+    write_atomic(UPOWER, text)
+    subprocess.run(['/usr/bin/systemctl', 'restart', 'upower.service'], check=True)
+
+
+def apply_limit(percent, enabled):
+    text = json.dumps({'percent': percent, 'enabled': enabled}) + '\n'
+    try:
+        if LIMIT.read_text() == text:
+            return
+    except OSError:
+        pass
+    LIMIT.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(LIMIT, text)
+    subprocess.run(['/usr/bin/systemctl', 'try-restart', 'uconsole-charge-limit.service'],
+                   check=True)
+
+
+def main():
+    args = sys.argv[1:]
+    try:
+        suspend, suspend_on, limit, limit_on = args
+        suspend, limit = int(suspend), int(limit)
+    except ValueError:
+        sys.exit(__doc__)
+    if (suspend not in range(0, 6) or limit not in (80, 85, 90, 95)
+            or suspend_on not in ('on', 'off') or limit_on not in ('on', 'off')):
+        sys.exit(__doc__)
+    apply_suspend(suspend, suspend_on == 'on')
+    apply_limit(limit, limit_on == 'on')
+
+
+if __name__ == '__main__':
+    main()

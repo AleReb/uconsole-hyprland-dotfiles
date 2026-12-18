@@ -23,7 +23,7 @@ capture() {
 for path in hypr/{hyprland,hypridle,hyprlock,hyprpaper}.conf \
     waybar/{config,style.css,menu.css,power-menu.css} wofi/{config,style.css} \
     foot/foot.ini kitty/kitty.conf dunst/dunstrc gtk-3.0/gtk.css kanshi/config \
-    cava/config uconsole/{theme.env,bar.json,visualizer.json} mimeapps.list \
+    cava/config uconsole/{theme.env,bar.json,visualizer.json,idle.json} mimeapps.list \
     wireplumber/wireplumber.conf.d/{51-bluetooth-ldac,53-uconsole-headphones}.conf \
     brightness_osd.sh volume_osd.sh; do
     capture "$HOME/.config/$path" "config/$path"
@@ -76,6 +76,13 @@ if [ -n "$log" ]; then
 fi
 
 capture /etc/keyd/default.conf keyd/default.conf
+# Límite de carga y ayudante de Super + U (se instalan siempre, salvo --no-system).
+for name in uconsole-charge-limit uconsole-battery-apply; do
+    capture "/usr/local/sbin/$name" "system/$name"
+done
+capture /etc/systemd/system/uconsole-charge-limit.service system/uconsole-charge-limit.service
+capture /usr/share/polkit-1/actions/uconsole.battery-apply.policy \
+    system/polkit/uconsole.battery-apply.policy
 for name in 80-mediatek-bluetooth-off 81-tplink-ub500-no-autosuspend \
     99-nvme-power 99-uconsole-charging; do
     capture "/etc/udev/rules.d/$name.rules" "system/udev/$name.rules"

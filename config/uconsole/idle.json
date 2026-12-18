@@ -1,0 +1,14 @@
+{
+  "battery": {
+    "screen": 60,
+    "suspend": 300,
+    "screen_on": true,
+    "suspend_on": true
+  },
+  "ac": {
+    "screen": 600,
+    "suspend": 1800,
+    "screen_on": true,
+    "suspend_on": true
+  }
+}

@@ -100,6 +100,22 @@ if [ "$system" = 1 ]; then
     sudo install -D -m 0644 "$ROOT/keyd/default.conf" /etc/keyd/default.conf
     sudo systemctl enable keyd
     sudo systemctl restart keyd
+
+    # Límite de carga (Super + U). Por defecto detiene la carga en 80 %.
+    sudo install -m 0755 "$ROOT/system/uconsole-charge-limit" /usr/local/sbin/uconsole-charge-limit
+    sudo install -m 0644 "$ROOT/system/uconsole-charge-limit.service" \
+        /etc/systemd/system/uconsole-charge-limit.service
+    # Ayudante que guarda Super + U sin contraseña; sólo acepta valores validados.
+    sudo install -m 0755 "$ROOT/system/uconsole-battery-apply" /usr/local/sbin/uconsole-battery-apply
+    sudo install -m 0644 "$ROOT/system/polkit/uconsole.battery-apply.policy" \
+        /usr/share/polkit-1/actions/uconsole.battery-apply.policy
+    if [ ! -e /etc/uconsole/charge-limit.json ]; then
+        sudo install -D -m 0644 /dev/stdin /etc/uconsole/charge-limit.json \
+            <<<'{"percent": 80, "enabled": true}'
+    fi
+    sudo systemctl daemon-reload
+    sudo systemctl enable uconsole-charge-limit.service
+    sudo systemctl restart uconsole-charge-limit.service
 fi
 
 if [ "$hardware" = 1 ]; then

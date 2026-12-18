@@ -1,0 +1,12 @@
+[Unit]
+Description=uConsole: límite de carga de batería (AXP228)
+
+[Service]
+ExecStart=/usr/local/sbin/uconsole-charge-limit
+# Pase lo que pase, al detenerse el cargador queda encendido.
+ExecStopPost=/bin/sh -c 'echo Charging > /sys/class/power_supply/axp20x-battery/status; rm -f /run/uconsole-charge-limit.paused'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -110,7 +110,7 @@ def learn_curve(state, boot, status, v, i, now):
         if not points or now-points[-1][0]>=30:
             points.append([now,v/1e6,i/1e6,state['used_wh']])
             save(path,learning)
-    elif status in ('Charging','Full') and learning.get('boot')==boot and not learning.get('closed'):
+    elif status in ('Charging','Full','Not charging') and learning.get('boot')==boot and not learning.get('closed'):
         finish_learning(learning,'Descarga observada hasta conexión del cargador; curva provisional')
         learning['closed']=True
         save(path,learning)
@@ -165,20 +165,43 @@ def projection(v,i,status,state,boot):
     return None  # Sin referencia inicial fiable, mostrar sólo sensores.
 
 
-def notify(state,online,status,estimate,mono):
+def charge_limit():
+    """Límite de carga activo (uconsole-charge-limit), o None."""
+    try:
+        data=json.loads(Path('/etc/uconsole/charge-limit.json').read_text())
+        return int(data['percent']) if data['enabled'] and int(data['percent'])<100 else None
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+
+
+def warn_level():
+    """Aviso elegido en uconsole-battery-menu; None si está desactivado."""
+    try:
+        data=json.loads((Path.home()/'.config/uconsole/battery-warning.json').read_text())
+        return int(data['percent']) if data['enabled'] else None
+    except (OSError,ValueError,KeyError,TypeError):
+        return 20
+
+
+def notify(state,online,status,estimate,mono,capacity=None):
     if online==1:
         state['notified']=False;state.pop('low_since',None)
-    elif online==0 and status=='Discharging' and estimate is not None and estimate[0]<=20:
-        state.setdefault('low_since',mono)
-        if not state.get('notified') and mono-state['low_since']>=20:
-            try:
-                r=subprocess.run(['notify-send','--app-name=Batería','--urgency=critical',
-                    '--icon=battery-caution','Batería baja: conecte el cargador',
-                    f'Reserva observada estimada: {estimate[0]} %.'],timeout=3,
-                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                if r.returncode==0:state['notified']=True
-            except (OSError,subprocess.TimeoutExpired):pass
-    else:state.pop('low_since',None)
+        return
+    # UPower actúa según el chip: avisar con el más bajo entre chip y Wh medidos.
+    known=[p for p in (estimate[0] if estimate else None,capacity) if p is not None]
+    level=warn_level()
+    if level is None or online!=0 or status!='Discharging' or not known or min(known)>level:
+        state.pop('low_since',None)
+        return
+    state.setdefault('low_since',mono)
+    if not state.get('notified') and mono-state['low_since']>=20:
+        try:
+            r=subprocess.run(['notify-send','--app-name=Batería','--urgency=critical',
+                '--icon=battery-caution','Batería baja: conecte el cargador',
+                f'Queda cerca del {min(known)} %.'],timeout=3,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            if r.returncode==0:state['notified']=True
+        except (OSError,subprocess.TimeoutExpired):pass
 
 def charge_progress(state, boot, v, i, status, now):
     if v is None or i is None or status is None:
@@ -200,7 +223,12 @@ def charge_progress(state, boot, v, i, status, now):
     ref=load(ROOT/'standard-energy-reference.json')
     budget=ref.get('capacity_wh')
     if not isinstance(budget,(float,int)) or budget<=0:return None
-    remaining=max(0,budget-state['charge_wh'])
+    limit=charge_limit();capacity=number(BAT/'capacity')
+    if limit is not None and capacity is not None:
+        # Con límite, el objetivo es el porcentaje del chip, no los 26 Wh completos.
+        remaining=max(0,budget*(limit-capacity)/100)
+    else:
+        remaining=max(0,budget-state['charge_wh'])
     # Ceci est une projection de remise d'énergie, pas le pourcentage électrochimique.
     minutes=round(remaining/watts*60/5)*5 if watts>=0.5 else None
     return remaining,watts,minutes
@@ -277,6 +305,8 @@ def main():
         boot=read(Path('/proc/sys/kernel/random/boot_id'))
         v=number(BAT/'voltage_now');i=number(BAT/'current_now');status=read(BAT/'status')
         online=number(Path('/sys/class/power_supply/axp22x-ac/online'))
+        # Con el cargador apagado por el límite, el AXP sigue diciendo a ratos Charging/Discharging.
+        if online==1 and status is not None and Path('/run/uconsole-charge-limit.paused').exists():status='Not charging'
         state=load(ROOT/'indicator-direct.json');now=time.time();mono=time.monotonic()
         valid=v is not None and i is not None and status is not None
         totals = state.get('unplugged_totals')
@@ -342,8 +372,18 @@ def main():
             first_discharge=None
             state.update(used_wh=0.0,minutes=0.0,gaps=0,
                          discharge_power=[],energy_anchor=state.get('v',0)>=4180000 and state.get('status') in ('Charging','Full'))
+            state.pop('origin_from_limit',None)
             if state['energy_anchor']:
                 origin = 0.0
+            elif state.get('status')=='Not charging':
+                # Desenchufado tras detenerse por el límite: partir del porcentaje del chip.
+                capacity=number(BAT/'capacity')
+                budget=load(ROOT/'standard-energy-reference.json').get('capacity_wh')
+                if capacity is not None and isinstance(budget,(int,float)) and budget>0:
+                    origin=budget*(100-min(100,capacity))/100
+                    origin_checked=True
+                    state['energy_anchor']=True
+                    state['origin_from_limit']=capacity
         charging=charge_progress(state,boot,v,i,status,now) if online==1 else None
 
         if online==0 and was_online==1:
@@ -391,10 +431,10 @@ def main():
             learn_curve(state,boot,status,v,i,now)
             state['learning_updated']=now
         estimate=projection(v,i,status,state,boot) if online==0 else None
-        label={'Discharging':'BAT','Charging':'CHG','Full':'FULL'}.get(status,'BAT')
+        label={'Discharging':'BAT','Charging':'CHG','Full':'FULL','Not charging':'LIM'}.get(status,'BAT')
         text=f'{label} {v/1e6:.2f}V' if v is not None else f'{label} --'
-        css={'Charging':'charging','Full':'full','Discharging':'discharging'}.get(status,'unknown')
-        lines=[f"Estado: { {'Discharging':'Descargando','Charging':'Cargando','Full':'Carga completa'}.get(status,'Sensor sin respuesta') }"]
+        css={'Charging':'charging','Full':'full','Not charging':'full','Discharging':'discharging'}.get(status,'unknown')
+        lines=[f"Estado: { {'Discharging':'Descargando','Charging':'Cargando','Full':'Carga completa','Not charging':'Carga detenida (límite de carga)'}.get(status,'Sensor sin respuesta') }"]
         if v is not None:lines.append(f'Voltaje: {v/1e6:.3f} V')
         if i is not None:lines.append(f'Corriente: {i/1e6:+.3f} A')
         if v is not None and i is not None:lines.append(f'Flujo de batería: {v*i/1e12:+.2f} W')
@@ -406,10 +446,11 @@ def main():
                 lines.append('Fase final: cerca de 4,2 V; esperar que disminuya la corriente.')
             elif remaining<=0:
                 text='CHG '+f'{v/1e6:.2f}V'
-                lines.append('Referencia de energía repuesta; continúa cargando hasta terminación del controlador.')
+                lines.append('Límite alcanzado; el cargador se detiene en la próxima revisión (30 s).' if charge_limit() is not None
+                             else 'Referencia de energía repuesta; continúa cargando hasta terminación del controlador.')
             elif mins is not None and mins<=1440 and not state['charge_gaps'] and len(state['charge_power'])>=3 and now-state['charge_power'][0][0]>=60:
                 text=f'CHG ~{duration(mins)}'
-                lines.append(f'Por reponer según referencia: ~{remaining:.2f} Wh')
+                lines.append(f"Por reponer {'hasta el límite' if charge_limit() is not None else 'según referencia'}: ~{remaining:.2f} Wh")
                 lines.append(f'Tiempo para reponer energía: ~{duration(mins)}; la fase final puede alargarlo.')
             else:
                 lines.append('Reuniendo potencia media estable; carga lenta o datos incompletos pueden impedir la proyección.')
@@ -426,6 +467,10 @@ def main():
                 partial = ' (registro parcial)' if gaps else ''
                 lines.append(f'Última carga registrada: {duration(minutes)} · {energy:.2f} Wh{partial}')
         elif online == 1:
+            limit=charge_limit()
+            budget=load(ROOT/'standard-energy-reference.json').get('capacity_wh')
+            if limit is not None and isinstance(budget,(int,float)):
+                lines.append(f'Límite de carga: {limit} % ≈ {budget*limit/100:.1f} Wh de {budget:g} Wh')
             if 'charge_wh' in state:
                 partial = ' (registro parcial)' if state['charge_gaps'] else ''
                 lines.append(f"Carga acumulada: {duration(state['charge_minutes'])} · {state['charge_wh']:.2f} Wh{partial}")
@@ -434,13 +479,15 @@ def main():
                 lines.append(f'Última descarga registrada: {duration(minutes)} · {energy:.2f} Wh')
         if estimate is not None:
             pct,mins,wh=estimate;text=f'BAT ~{pct}% ~{duration(mins)}'
-            if 'estimated_prior_wh' in state or state.get('unplugged_origin_wh',0)>0:
+            if state.get('origin_from_limit') is not None:
+                lines.append(f"Punto de partida: {state['origin_from_limit']} % del chip al desenchufar (límite de carga).")
+            elif 'estimated_prior_wh' in state or state.get('unplugged_origin_wh',0)>0:
                 lines.append('Punto de partida estimado con voltaje y corriente de la descarga de referencia.')
             lines.extend([f'Reserva observada estimada: {pct} % · {wh:.2f} Wh',
                 f'Autonomía restante aproximada: ~{duration(mins)}',
-                'Referencia de uso: 24,5 Wh. Unas 4 h al consumo de referencia; el tiempo varía con el uso.'])
+                'Referencia de uso: 26 Wh. Unas 4 h al consumo de referencia; el tiempo varía con el uso.'])
             css='critical' if pct<=10 else 'warning' if pct<=20 else css
-        notify(state,online,status,estimate,mono)
+        notify(state,online,status,estimate,mono,number(BAT/'capacity'))
         save(ROOT/'indicator-direct.json',state)
         # Conservar muestras propias para reconstruir el consumo después de reinicios de la barra.
         if valid and now-state.get('logged',0)>=60:

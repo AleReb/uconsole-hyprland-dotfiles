@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Menú para ajustar el aviso, la suspensión por batería baja y el límite de carga (Super + U)."""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CONF = Path('/etc/UPower/UPower.conf')       # suspensión: la ejecuta UPower
+WARN = Path.home() / '.config/uconsole/battery-warning.json'  # aviso: lo muestra la barra
+HELPER = Path('/usr/local/sbin/uconsole-battery-apply')  # ayudante de root (system/ en uconsole-hyprland-dotfiles)
+LIMIT = Path('/etc/uconsole/charge-limit.json')  # límite: lo aplica uconsole-charge-limit.service
+WARN_RANGE, SUSPEND_RANGE, LIMIT_RANGE = (3, 20), (0, 5), (80, 95)
+SUPPLY = Path('/sys/class/power_supply')
+
+
+def current_warning():
+    """Devuelve (porcentaje, activado)."""
+    try:
+        data = json.loads(WARN.read_text())
+        return int(data['percent']), bool(data['enabled'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 20, True
+
+
+def write_warning(percent, enabled):
+    WARN.parent.mkdir(parents=True, exist_ok=True)
+    temporary = WARN.with_suffix('.tmp')
+    temporary.write_text(json.dumps({'percent': percent, 'enabled': enabled}) + '\n')
+    temporary.replace(WARN)
+
+
+def current_suspend():
+    """Devuelve (porcentaje, activada)."""
+    try:
+        text = CONF.read_text()
+    except OSError:
+        return 5, True
+    level = re.search(r'^PercentageAction=([\d.]+)\s*$', text, re.M)
+    return (int(float(level.group(1))) if level else 5,
+            not re.search(r'^CriticalPowerAction=Ignore\s*$', text, re.M))
+
+
+def current_limit():
+    """Devuelve (porcentaje, activado)."""
+    try:
+        data = json.loads(LIMIT.read_text())
+        return int(data['percent']), bool(data['enabled'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 80, False
+
+
+def apply_limit(percent, enabled):
+    """Como root: guarda el límite y reinicia el servicio para aplicarlo al instante."""
+    if not LIMIT_RANGE[0] <= percent <= LIMIT_RANGE[1] or percent % 5:
+        raise ValueError('Límite fuera de rango')
+    LIMIT.parent.mkdir(parents=True, exist_ok=True)
+    temporary = LIMIT.with_suffix('.tmp')
+    temporary.write_text(json.dumps({'percent': percent, 'enabled': enabled}) + '\n')
+    os.chmod(temporary, 0o644)
+    temporary.replace(LIMIT)
+    subprocess.run(['/usr/bin/systemctl', 'try-restart', 'uconsole-charge-limit.service'],
+                   check=True)
+
+
+def apply(percent, enabled):
+    """Se ejecuta como root mediante pkexec: escribe la configuración y reinicia UPower."""
+    if not SUSPEND_RANGE[0] <= percent <= SUSPEND_RANGE[1]:
+        raise ValueError('Porcentaje fuera de rango')
+    if current_suspend() == (percent, enabled):
+        return
+    text = original = CONF.read_text()
+    # UPower exige tres niveles descendentes; sólo el último tiene efecto aquí.
+    values = {'UsePercentageForPolicy': 'true',
+              'PercentageLow': f'{max(20, percent + 5)}.0',
+              'PercentageCritical': f'{percent + 1}.0',
+              # 0 se guarda como 0.5: actúa cuando el chip marca 0 %.
+              'PercentageAction': f'{percent or 0.5:.1f}',
+              'AllowRiskyCriticalPowerAction': 'true',
+              'CriticalPowerAction': 'Suspend' if enabled else 'Ignore'}
+    for key, value in values.items():
+        text, count = re.subn(rf'^{key}=.*$', f'{key}={value}', text, flags=re.M)
+        if count != 1:
+            raise ValueError(f'{key} aparece {count} veces en {CONF}')
+    backup = CONF.with_name('UPower.conf.before-menu')
+    if not backup.exists():
+        backup.write_text(original)
+    fd, name = tempfile.mkstemp(dir=CONF.parent)
+    with os.fdopen(fd, 'w') as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(name, 0o644)
+    os.replace(name, CONF)
+    subprocess.run(['/usr/bin/systemctl', 'restart', 'upower.service'], check=True)
+
+
+def supply(path):
+    try:
+        return int((SUPPLY / path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def palette():
+    values = dict(UCONSOLE_FG='c0caf5', UCONSOLE_BG='1a1b26', UCONSOLE_ACCENT1='7aa2f7',
+                  UCONSOLE_ACCENT2='bb9af7', UCONSOLE_FONT_UI='JetBrainsMono Nerd Font')
+    try:
+        for line in (Path.home() / '.config/uconsole/theme.env').read_text().splitlines():
+            key, sep, value = line.partition('=')
+            if sep and key in values:
+                values[key] = ' '.join(shlex.split(value))
+    except OSError:
+        pass
+    return values
+
+
+def menu():
+    import gi
+    gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gdk, GLib, Gtk
+
+    class Row:
+        def __init__(self, box, title, state, limits, on_change):
+            percent, enabled = state
+            header = Gtk.Box(spacing=8)
+            self.toggle = Gtk.CheckButton(label=title)
+            self.toggle.set_active(enabled)
+            self.toggle.get_style_context().add_class('title')
+            self.value = Gtk.Label(xalign=1)
+            self.value.get_style_context().add_class('value')
+            header.pack_start(self.toggle, True, True, 0)
+            header.pack_end(self.value, False, False, 0)
+            low, high = limits
+            self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
+            self.scale.set_draw_value(False)
+            step = 5 if high > 10 else 1
+            for mark in sorted({low, *range(-(-low // step) * step, high + 1, step)}):
+                self.scale.add_mark(mark, Gtk.PositionType.BOTTOM, str(mark))
+            self.step = 5 if limits == LIMIT_RANGE else 1  # el límite va de 5 en 5
+            if self.step > 1:
+                percent = min(high, max(low, round(percent / self.step) * self.step))
+                self.scale.set_increments(self.step, self.step)
+            self.scale.set_value(percent)
+            self.scale.connect('value-changed', lambda *_: on_change(self))
+            self.toggle.connect('toggled', lambda *_: on_change(self))
+            box.pack_start(header, False, False, 0)
+            box.pack_start(self.scale, False, False, 0)
+
+        def get(self):
+            return (round(self.scale.get_value() / self.step) * self.step,
+                    self.toggle.get_active())
+
+        def refresh(self):
+            percent, enabled = self.get()
+            if self.scale.get_value() != percent:
+                self.scale.set_value(percent)  # encajar en la marca más cercana
+            self.scale.set_sensitive(enabled)
+            self.value.set_text(f'{percent} %' if enabled else 'Desactivado')
+
+    class Menu(Gtk.Window):
+        def __init__(self):
+            super().__init__(title='Batería')
+            self.set_wmclass('uconsole-battery-menu', 'uconsole-battery-menu')
+            self.set_default_size(460, -1)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            self.set_keep_above(True)
+            self.style()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            box.set_border_width(18)
+            self.add(box)
+            heading = Gtk.Label(label='Batería', xalign=0)
+            heading.get_style_context().add_class('heading')
+            box.pack_start(heading, False, False, 0)
+            self.warning = Row(box, 'Avisar', current_warning(), WARN_RANGE, self.changed)
+            self.suspend = Row(box, 'Suspender', current_suspend(), SUSPEND_RANGE, self.changed)
+            self.limit = Row(box, 'Límite de carga', current_limit(), LIMIT_RANGE, self.changed)
+
+            self.hint = Gtk.Label(xalign=0)
+            self.hint.set_line_wrap(True)
+            self.hint.set_max_width_chars(52)
+            self.hint.get_style_context().add_class('hint')
+            box.pack_start(self.hint, False, False, 4)
+
+            buttons = Gtk.Box(spacing=8)
+            cancel = Gtk.Button(label='Cancelar')
+            self.save_button = Gtk.Button(label='Guardar')
+            self.save_button.get_style_context().add_class('suggested-action')
+            cancel.connect('clicked', lambda *_: self.destroy())
+            self.save_button.connect('clicked', self.save)
+            buttons.pack_end(self.save_button, False, False, 0)
+            buttons.pack_end(cancel, False, False, 0)
+            box.pack_start(buttons, False, False, 6)
+            self.connect('key-press-event', self.key)
+            self.connect('destroy', Gtk.main_quit)
+            self.changed(self.suspend)
+            self.warning.toggle.grab_focus()
+
+        def style(self):
+            p = palette()
+            css = f"""
+            window {{ background-color: #{p['UCONSOLE_BG']}; color: #{p['UCONSOLE_FG']};
+                      font-family: "{p['UCONSOLE_FONT_UI']}"; }}
+            .heading {{ font-size: 15pt; font-weight: bold; color: #{p['UCONSOLE_ACCENT1']}; }}
+            .title {{ font-weight: bold; }}
+            .value {{ color: #{p['UCONSOLE_ACCENT2']}; font-weight: bold; }}
+            .hint {{ font-size: 9pt; opacity: 0.8; }}
+            scale highlight {{ background-color: #{p['UCONSOLE_ACCENT1']}; }}
+            scale marks {{ font-size: 8pt; }}
+            scale trough {{ background-color: alpha(#{p['UCONSOLE_FG']}, 0.2); background-image: none; border: none; }}
+            scale slider {{ background-color: #{p['UCONSOLE_ACCENT2']}; background-image: none; border: none; box-shadow: none; }}
+            scale:disabled highlight, scale:disabled slider {{ background-color: alpha(#{p['UCONSOLE_FG']}, 0.3); }}
+            check {{ background-color: transparent; background-image: none; box-shadow: none;
+                     border: 1px solid #{p['UCONSOLE_ACCENT1']}; color: #{p['UCONSOLE_ACCENT1']}; }}
+            button {{ background-color: alpha(#{p['UCONSOLE_FG']}, 0.12); background-image: none; color: #{p['UCONSOLE_FG']};
+                      border: 1px solid alpha(#{p['UCONSOLE_FG']}, 0.25); box-shadow: none; text-shadow: none; }}
+            button:hover, button:focus {{ border-color: #{p['UCONSOLE_ACCENT2']}; }}
+            button.suggested-action {{ background-color: #{p['UCONSOLE_ACCENT1']}; color: #{p['UCONSOLE_BG']}; }}
+            """
+            provider = Gtk.CssProvider()
+            provider.load_from_data(css.encode())
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        def changed(self, row):
+            # El aviso siempre va antes que la suspensión.
+            (warn, warn_on), (level, suspend_on) = self.warning.get(), self.suspend.get()
+            if warn_on and suspend_on and warn <= level:
+                if row is self.warning:
+                    self.suspend.scale.set_value(warn - 1)
+                else:
+                    self.warning.scale.set_value(level + 1)
+            self.warning.refresh()
+            self.suspend.refresh()
+            self.limit.refresh()
+            level, suspend_on = self.suspend.get()
+            capacity = supply('axp20x-battery/capacity')
+            text = '' if capacity is None else f'El chip marca {capacity} %  ·  '
+            text += '←/→ ajusta, Enter guarda, Esc cierra'
+            if not suspend_on:
+                text = 'Sin suspensión, el equipo se apagará de golpe al agotarse.\n' + text
+            elif (capacity is not None and capacity <= level
+                  and supply('axp22x-ac/online') == 0):
+                text = 'Atención: al guardar, el equipo se va a suspender.\n' + text
+            limit, limit_on = self.limit.get()
+            if limit_on:
+                text = (f'Deja de cargar en {limit} % y reanuda en {limit - 5} %. '
+                        'Apagado o suspendido carga hasta 100 %.\n' + text)
+            self.hint.set_text(text)
+
+        def key(self, _widget, event):
+            if event.keyval == Gdk.KEY_Escape:
+                self.destroy()
+            elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                if isinstance(self.get_focus(), Gtk.Button) and self.get_focus() not in (
+                        self.warning.toggle, self.suspend.toggle, self.limit.toggle):
+                    return False
+                self.save()
+                return True
+            return False
+
+        def save(self, *_):
+            suspend, limit = self.suspend.get(), self.limit.get()
+            if suspend == current_suspend() and limit == current_limit():
+                self.finish()  # Sólo cambió el aviso: no hace falta contraseña.
+                return
+            self.save_button.set_sensitive(False)
+            self.hide()  # Dejar a la vista la ventana que pide la contraseña.
+            values = [str(suspend[0]), 'on' if suspend[1] else 'off',
+                      str(limit[0]), 'on' if limit[1] else 'off']
+            if HELPER.exists():  # Polkit lo permite sin contraseña (sesión local activa).
+                command = ['pkexec', str(HELPER), *values]
+            else:
+                command = ['pkexec', '/usr/bin/python3', '-I', str(Path(__file__).resolve()),
+                           'apply', *values]
+            process = subprocess.Popen(command)
+            GLib.child_watch_add(GLib.PRIORITY_DEFAULT, process.pid, self.saved, (suspend, limit))
+
+        def saved(self, _pid, status, wanted):
+            if status == 0 and (current_suspend(), current_limit()) == wanted:
+                self.finish()
+                return
+            self.show()
+            self.save_button.set_sensitive(True)
+            self.hint.set_text('No se guardó: contraseña cancelada o error al aplicar.')
+
+        def finish(self):
+            (warn, warn_on), (level, suspend_on) = self.warning.get(), self.suspend.get()
+            write_warning(warn, warn_on)
+            warn_text = f'{warn} %' if warn_on else 'desactivado'
+            suspend_text = f'{level} %' if suspend_on else 'desactivada'
+            limit, limit_on = self.limit.get()
+            limit_text = f'{limit} %' if limit_on else 'desactivado'
+            subprocess.run(['notify-send', '-a', 'Batería', 'Batería actualizada',
+                            f'Aviso: {warn_text} · Suspensión: {suspend_text}'
+                            f' · Límite: {limit_text}'], check=False)
+            self.destroy()
+
+    Menu().show_all()
+    Gtk.main()
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ['status']:
+        (warn, warn_on), (level, suspend_on) = current_warning(), current_suspend()
+        limit, limit_on = current_limit()
+        print(f'aviso={warn if warn_on else "off"} suspension={level if suspend_on else "off"} '
+              f'limite={limit if limit_on else "off"}')
+    elif (len(args) == 5 and args[0] == 'apply' and args[2] in ('on', 'off')
+          and args[4] in ('on', 'off')):
+        apply(int(args[1]), args[2] == 'on')
+        apply_limit(int(args[3]), args[4] == 'on')
+    elif not args:
+        menu()
+    else:
+        sys.exit('Uso: uconsole-battery-menu [status]')
+
+
+if __name__ == '__main__':
+    main()

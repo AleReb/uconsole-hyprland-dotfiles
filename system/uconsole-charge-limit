@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Límite de carga para el AXP228 del uConsole.
+
+El chip no tiene umbral por porcentaje: este servicio apaga el cargador
+(escribe "Not charging" en status) al llegar al límite y lo vuelve a encender
+al bajar HYSTERESIS puntos. Al detenerse deja el cargador encendido.
+Configuración: /etc/uconsole/charge-limit.json {"percent": 80, "enabled": true}
+"""
+import json
+import signal
+import sys
+import time
+from pathlib import Path
+
+BAT = Path('/sys/class/power_supply/axp20x-battery')
+AC = Path('/sys/class/power_supply/axp22x-ac/online')
+CONF = Path('/etc/uconsole/charge-limit.json')
+HYSTERESIS = 5
+INTERVAL = 30
+PAUSED = Path('/run/uconsole-charge-limit.paused')  # lo lee la barra
+
+
+def config():
+    try:
+        data = json.loads(CONF.read_text())
+        return max(80, min(95, int(data['percent']))), bool(data['enabled'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 80, False
+
+
+def charger(enabled):
+    (BAT / 'status').write_text('Charging' if enabled else 'Not charging')
+    if enabled:
+        PAUSED.unlink(missing_ok=True)
+    else:
+        PAUSED.touch()
+    print(f"cargador {'encendido' if enabled else 'apagado'}", flush=True)
+
+
+def stop(*_):
+    charger(True)
+    sys.exit(0)
+
+
+def main():
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    charging = True
+    charger(True)
+    while True:
+        percent, enabled = config()
+        try:
+            capacity = int((BAT / 'capacity').read_text())
+        except (OSError, ValueError):
+            capacity = None
+        want = charging
+        if not enabled or capacity is None:
+            want = True
+        elif capacity >= percent:
+            want = False
+        elif capacity <= percent - HYSTERESIS:
+            want = True
+        if want != charging:
+            print(f'batería {capacity} %, límite {percent} %', flush=True)
+            charger(want)
+            charging = want
+        time.sleep(INTERVAL)
+
+
+if __name__ == '__main__':
+    main()

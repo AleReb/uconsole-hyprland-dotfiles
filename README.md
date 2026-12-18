@@ -6,7 +6,7 @@ Portable Debian 13 / Raspberry Pi CM5 Hyprland setup for the ClockworkPi uConsol
 
 - Hyprland configuration tuned for the rotated uConsole display.
 - Omarchy-inspired Waybar, vertical on the left by default and movable to any edge, with power button, workspaces, date/time, a DST-safe calendar tooltip, temperature, CPU, GPU, volume, battery, and tray. A globally rounded pill interface remains selectable.
-- Menus for power, screen idle/suspend times, bar position, theme, font, UI style, wallpaper, and Bluetooth.
+- Menus for power, screen idle/suspend times (separate battery and plugged-in profiles, switched automatically), battery warning/suspend/charge limit, bar position, theme, font, UI style, wallpaper, and Bluetooth.
 - NetworkManager and Blueman tray icons for WiFi and Bluetooth status/changes.
 - Wofi launcher, Foot terminal, Dunst notifications, modular CAVA/Pygame music visualizer with twelve selectable modes, and independent theme, font, and global UI style selectors.
 - Tokyo Night, Catppuccin Mocha, Gruvbox Dark, Nord, Dracula, and the previous local palettes.
@@ -20,7 +20,21 @@ Portable Debian 13 / Raspberry Pi CM5 Hyprland setup for the ClockworkPi uConsol
 - Hyprland launch wrappers that keep DSI active and support HDMI hotplug without restarting the session.
 - Optional early-boot and AC/battery CPU frequency policy for USB-backed startup stability (`--cpu-policy`).
 - AXP battery status with voltage, power flow, and time estimate in Waybar.
+- Charge limit for the AXP228 (80, 85, 90 or 95 %, or off), see below.
 - PipeWire volume keys with optional software boost up to 200%.
+
+## Charge limit
+
+The AXP228 has no percentage threshold, only a charger on/off bit. The
+`uconsole-charge-limit` system service turns the charger off when the chip
+reports the chosen limit and back on 5 points below it. Waybar then shows
+`LIM`. The setting is in `/etc/uconsole/charge-limit.json` and `Super + U`
+changes it. Saving goes through `uconsole-battery-apply`, a root helper that
+polkit allows without a password for the active local session; it only accepts
+the menu's values.
+
+When the service stops, it leaves the charger on. While the uConsole is off or
+suspended the service does not run, so it charges to 100 %.
 
 ## Music visualizer
 
@@ -228,7 +242,8 @@ only the isolated display fix, run:
 
 - `Super + H`: local keybinding help.
 - `Super + K`: power menu; then `A` power off, `R` reboot, `S` suspend, `T` exit to terminal.
-- `Super + I`: screen-off and suspend times.
+- `Super + I`: screen-off and suspend times, for battery and plugged in.
+- `Super + U`: battery: low-battery warning and suspend, and charge limit.
 - `Super + Ctrl + B`: bar position (left, right, top, bottom).
 - `Ctrl + D`: application launcher (alias).
 - `Super + Enter`: terminal.
